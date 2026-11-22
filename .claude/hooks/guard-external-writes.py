@@ -50,8 +50,9 @@ KAYLIX_PUSH_FOR = ""
 # Running a sibling's code is not writing to it: the program path is exempt, and these
 # invocations of the tools repo's own scripts only read.
 INTERPRETERS = {"python", "python3", "bash", "sh", "zsh", "node", "perl", "ruby"}
-READ_ONLY_SCRIPTS = {"sync.py": {"--check"}, "plan.py": {"check", "board", "id"},
-                     "plan": {"check", "board", "id"}}
+READ_ONLY_SCRIPTS = {"sync.py": {"--check"}, "plan.py": {"check", "board", "id", "gate"},
+                     "plan": {"check", "board", "id", "gate"},
+                     "doc-review": {"stats", "check"}}
 # The estate's own tools in ~/.claude, which write only under ~/.claude.
 OWN_TOOLS = {"worker-status", "ask-operator", "rootgate", "credgrant"}
 VAR = re.compile(r"\$(?:\{(\w+)\}|(\w+))")
@@ -66,7 +67,58 @@ READ_ONLY = {
     "realpath", "rg", "shasum", "sha1sum", "sha256sum", "sort", "stat", "tail",
     "test", "tree", "true", "uniq", "wc", "yq",
     "dig", "date", "seq", "tr", "paste", "sleep", "host", "nslookup",
+    "which", "whoami", "hostname", "uname", "id", "uptime", "pgrep", "ps", "ping",
 }
+
+# curl options that write a file: the next word (or the attached rest) is the file, and
+# only /dev/null or - (standard output) keeps it a read. -O and -J name the file themselves.
+CURL_FILE_OPTS = {"-o": "--output", "-D": "--dump-header", "-c": "--cookie-jar"}
+CURL_SELF_NAMED = {"-O", "--remote-name", "--remote-name-all", "-J", "--remote-header-name",
+                   "--output-dir"}
+# gh subcommands that only print. `gh api` reads unless it sends a body or another method.
+GH_READ_ONLY = {"pr": {"view", "list", "diff", "checks", "status"},
+                "issue": {"view", "list", "status"}, "run": {"view", "list"},
+                "repo": {"view", "list"}, "release": {"view", "list"},
+                "workflow": {"view", "list"}, "search": None, "status": None}
+GH_API_WRITES = {"-f", "-F", "--field", "--raw-field", "--input"}
+
+
+def curl_reads(args: list) -> bool:
+    files = []
+    for i, a in enumerate(args):
+        if a in CURL_SELF_NAMED or a.startswith(("--output-dir=", "--remote-name")):
+            return False
+        if a.startswith("--"):
+            name, eq, val = a.partition("=")
+            if name in CURL_FILE_OPTS.values():
+                files.append(val if eq else (args[i + 1] if i + 1 < len(args) else ""))
+            continue
+        if a.startswith("-") and len(a) > 1:
+            flags = a[1:]
+            for j, f in enumerate(flags):
+                if f in "OJ":
+                    return False
+                if "-" + f in CURL_FILE_OPTS:
+                    rest = flags[j + 1:]
+                    files.append(rest if rest else (args[i + 1] if i + 1 < len(args) else ""))
+                    break
+    return all(f in ("/dev/null", "-") for f in files)
+
+
+def gh_reads(args: list) -> bool:
+    words = [a for a in args if not a.startswith("-")]
+    if not words:
+        return False
+    if words[0] == "api":
+        method = next((args[i + 1] for i, a in enumerate(args[:-1])
+                       if a in ("-X", "--method")), None)
+        method = method or next((a.split("=", 1)[1] for a in args
+                                 if a.startswith("--method=")), "GET")
+        return method.upper() == "GET" and not any(
+            a in GH_API_WRITES or a.startswith(tuple(w + "=" for w in GH_API_WRITES))
+            for a in args)
+    subs = GH_READ_ONLY.get(words[0], set())
+    return subs is None or (len(words) > 1 and words[1] in subs)
 
 # git subcommands that only read
 GIT_READ_ONLY = {
@@ -112,7 +164,23 @@ def tokenize(command: str) -> list:
     lex = shlex.shlex(fold_heredocs(command).replace("\n", " ; "), posix=True,
                       punctuation_chars=True)
     lex.whitespace_split = True
-    return list(lex)
+    return [p for t in lex for p in split_punct(t)]
+
+
+KNOWN_PUNCT = sorted(OPERATORS | REDIRECT_OUT | {"<", "<<", "<<<", "<&", "<>"},
+                     key=len, reverse=True)
+
+
+def split_punct(token: str) -> list:
+    """shlex joins adjacent operators, as `);` in `$(...);`: split them apart."""
+    if token in KNOWN_PUNCT or not token or set(token) - set("();&|<>"):
+        return [token]
+    out = []
+    while token:
+        p = next((k for k in KNOWN_PUNCT if token.startswith(k)), token[0])
+        out.append(p)
+        token = token[len(p):]
+    return out
 
 
 def redirect_targets(tokens: list) -> list:
@@ -128,10 +196,57 @@ def redirect_targets(tokens: list) -> list:
 
 
 def redirect_is_outside(target: str) -> bool:
-    """An absolute, resolved path outside every guarded checkout; a kaylix worktree is outside."""
-    if "$" in target or not target.startswith(("/", "~")):
+    """An absolute path outside every guarded checkout; a kaylix worktree is outside.
+
+    A variable may name only the file, as in `> /tmp/out/$n`, and not contain a slash."""
+    head, _, name = target.rpartition("/")
+    if "$" in head or not target.startswith(("/", "~")):
+        return False
+    if "$" in name and not re.fullmatch(r"[\w.-]*(\$\{?\w+\}?[\w.-]*)+", name):
         return False
     return all(k == "kaylix-wt" for k in kinds_of(target))
+
+
+# Commands that run their arguments on another machine or in a container or VM. The
+# command text they carry cannot write the local disk, so its variables are not local.
+SSH_VALUE_OPTS = set("bcDEeFIiJLlmOoPpQRSWw")
+
+
+def remote_text_start(words: list):
+    """Index of the first word that is command text for elsewhere, or None."""
+    cmd = words[0].rsplit("/", 1)[-1]
+    if cmd == "ssh":
+        i = 1
+        while i < len(words) and words[i].startswith("-"):
+            opt = words[i]
+            i += 2 if len(opt) == 2 and opt[1] in SSH_VALUE_OPTS else 1
+        return i + 1  # after the destination
+    if cmd in ("docker", "kubectl") and len(words) > 1 and words[1] == "exec":
+        return 2
+    if cmd == "tart" and len(words) > 1 and words[1] == "exec":
+        i = 2
+        while i < len(words) and words[i].startswith("-"):
+            i += 1
+        return i + 1  # after the VM name
+    if cmd == "tlab" and len(words) > 2 and words[1] == "sh":
+        return 3
+    return None
+
+
+def sed_script_index(words: list):
+    """Index of sed's script argument when given inline, which is text, not a path."""
+    if words[0].rsplit("/", 1)[-1] != "sed" or any(w in ("-e", "-f") for w in words):
+        return None
+    i = 1
+    while i < len(words):
+        w = words[i]
+        if w == "-i" and i + 1 < len(words) and words[i + 1] == "":
+            i += 2  # BSD sed -i '' takes an empty suffix
+            continue
+        if not w.startswith("-"):
+            return i
+        i += 1
+    return None
 
 
 def segments(tokens: list) -> list:
@@ -148,7 +263,7 @@ def segments(tokens: list) -> list:
     return out
 
 
-def segment_is_read_only(tokens: list) -> bool:
+def segment_is_read_only(tokens: list, env: dict = None) -> bool:
     while tokens and tokens[0] in KEYWORDS:
         tokens = tokens[1:]
     if tokens and tokens[0] == "for":
@@ -156,12 +271,29 @@ def segment_is_read_only(tokens: list) -> bool:
         while tokens and tokens[0] in KEYWORDS:
             tokens = tokens[1:]
     # drop leading VAR=value assignments
+    no_bytecode = bool((env or {}).get("PYTHONDONTWRITEBYTECODE"))
     while tokens and "=" in tokens[0] and not tokens[0].startswith("-"):
+        no_bytecode |= tokens[0].startswith("PYTHONDONTWRITEBYTECODE=") and tokens[0][24:] != ""
         tokens = tokens[1:]
     if not tokens:
         return True
     cmd = tokens[0].rsplit("/", 1)[-1]
     args = tokens[1:]
+
+    if cmd == "ssh":
+        # Only -E names a local file; the command text runs on the remote host.
+        return not any(a.startswith("-E") for a in args[:remote_text_start(tokens) or None])
+    if cmd == "curl":
+        return curl_reads(args)
+    if cmd == "gh":
+        return gh_reads(args)
+    if cmd in INTERPRETERS and cmd.startswith("python") and args:
+        # unittest writes nothing of its own; with bytecode off, imports write nothing either
+        opts = [a for a in args if a.startswith("-")]
+        m = args.index("-m") if "-m" in args else -1
+        if m >= 0 and m + 1 < len(args) and args[m + 1] == "unittest":
+            return no_bytecode or "-B" in opts or any(
+                o.startswith("-") and not o.startswith("--") and "B" in o for o in args[:m])
 
     if cmd == "sed":
         return not any(a == "-i" or a.startswith("--in-place") or
@@ -185,6 +317,10 @@ def segment_is_read_only(tokens: list) -> bool:
                                for x in args)
             return a in GIT_READ_ONLY
         return False
+    if cmd == "docker" and args[:1] == ["compose"]:
+        # `docker compose ... config` prints the resolved file; -o/--output writes one
+        return "config" in args and not any(
+            a in ("-o", "--output") or a.startswith("--output=") for a in args)
     return cmd in READ_ONLY
 
 
@@ -237,7 +373,11 @@ def strip_prefix(tokens: list, env: dict) -> list:
             env[tokens[1]] = next((v for v in vals if kinds_of(v)), vals[0] if vals else "")
         return []
     while tokens and (m := ASSIGN.match(tokens[0])) and not tokens[0].startswith("-"):
-        env[m.group(1)] = expand(m.group(2), env)
+        # A value from a command substitution is unknown, so the variable stays unresolved.
+        if m.group(2).endswith("$") or "$(" in m.group(2) or "`" in m.group(2):
+            env.pop(m.group(1), None)
+        else:
+            env[m.group(1)] = expand(m.group(2), env)
         tokens = tokens[1:]
     return tokens
 
@@ -324,11 +464,17 @@ def judge(command: str):
             if "--delete" in words or "-d" in words or KAYLIX_PUSH_FOR:
                 continue
             return "kaylix", "merge"
-        if (segment_is_read_only(words) or runs_read_only_script(words)) \
+        if (segment_is_read_only(words, env) or runs_read_only_script(words)) \
                 and all(redirect_is_outside(t) for t in redirect_targets(words)):
             continue
         if not kinds:
-            if any("$" in w for i, w in enumerate(words) if i != prog):
+            remote, script = remote_text_start(words), sed_script_index(words)
+            text = set(range(remote, len(words))) if remote is not None else set()
+            if script is not None:
+                text.add(script)
+            outside = {t for t in redirect_targets(words) if redirect_is_outside(t)}
+            if any("$" in w for i, w in enumerate(words)
+                   if i != prog and i not in text and w not in outside):
                 return first.group(1), "unresolved"
             continue
         rest = [k for k in kinds if k != "kaylix-wt"]
