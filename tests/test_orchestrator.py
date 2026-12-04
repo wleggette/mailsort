@@ -1116,3 +1116,81 @@ def test_eligibility_overrides_below_threshold_too_new(db: Database, monkeypatch
         "SELECT skip_reason FROM audit_log WHERE email_id='e-new-low'"
     ).fetchone()
     assert row["skip_reason"] == "too_new"
+
+
+# ------------------------------------------------------------------
+# Rule creation from LLM moves
+# ------------------------------------------------------------------
+
+
+def _seed_llm_moves(db: Database, sender: str, folder: str, n: int) -> None:
+    """Insert n past LLM moves for one sender, as earlier runs record them."""
+    for i in range(n):
+        db.execute(
+            "INSERT INTO audit_log (run_id, email_id, from_address, from_domain, "
+            "source_folder, target_folder, confidence, classification_source, moved) "
+            "VALUES ('run-past', ?, ?, ?, 'INBOX', ?, 0.95, 'llm', 1)",
+            (f"e-past-{i}", sender, sender.split("@")[1], folder),
+        )
+    db.commit()
+
+
+def _llm_run(db: Database, *, move_ok: bool = True, confidence: float = 0.95,
+             dry_run: bool = False) -> None:
+    cfg = _make_config()
+    tree = _make_tree()
+    mock_jmap = MagicMock()
+    mock_jmap.query_inbox_emails.return_value = ["email-001"]
+    mock_jmap.get_emails.return_value = [_make_jmap_email(from_email="news@shop.example")]
+    mock_jmap.get_thread_email_ids.return_value = []
+    mock_jmap.get_contacts.return_value = []
+    mock_jmap.query_folder_emails.return_value = []
+    mock_jmap.session_capabilities = set()
+    mock_jmap.move_emails.return_value = {"email-001": move_ok}
+    mock_jmap.is_read_only = False
+    clf = Classification(folder_path="INBOX/Shopping/Orders", confidence=confidence,
+                         source="llm", reasoning="order email")
+    with patch("mailsort.orchestrator.ClassificationPipeline.classify_llm",
+               return_value=(clf, None)):
+        run_classification_pass(cfg, db, mock_jmap, tree, dry_run=dry_run, trigger="test")
+
+
+def _auto_rule(db: Database):
+    return db.execute(
+        "SELECT * FROM rules WHERE rule_type='exact_sender' AND condition_value='news@shop.example'"
+    ).fetchone()
+
+
+def test_llm_move_creates_auto_rule_once_evidence_threshold_met(db: Database):
+    """Two past LLM moves plus this run's move reach exact_sender's threshold of 3."""
+    _seed_llm_moves(db, "news@shop.example", "INBOX/Shopping/Orders", 2)
+
+    _llm_run(db)
+
+    rule = _auto_rule(db)
+    assert rule is not None
+    assert rule["target_folder_path"] == "INBOX/Shopping/Orders"
+    assert rule["source"] == "auto"
+    assert rule["active"] == 1
+
+
+def test_llm_move_below_evidence_threshold_creates_no_rule(db: Database):
+    _seed_llm_moves(db, "news@shop.example", "INBOX/Shopping/Orders", 1)
+
+    _llm_run(db)
+
+    assert _auto_rule(db) is None
+
+
+@pytest.mark.parametrize("run_kwargs", [
+    {"move_ok": False},
+    {"confidence": 0.50},
+    {"dry_run": True},
+], ids=["move_failed", "below_threshold", "dry_run"])
+def test_llm_verdict_not_moved_creates_no_rule(db: Database, run_kwargs):
+    """A verdict that did not move the email is not evidence for a rule."""
+    _seed_llm_moves(db, "news@shop.example", "INBOX/Shopping/Orders", 2)
+
+    _llm_run(db, **run_kwargs)
+
+    assert _auto_rule(db) is None

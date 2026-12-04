@@ -396,6 +396,7 @@ calls the same path with `dry_run=False` on a timer.
   ┌─ Step 7: Log + Finish ────────────────────────────┐
   │  • log_decisions — every email to audit_log       │
   │    (classification + outcome + skip_reason)       │
+  │  • maybe_create_rule for each completed LLM move  │
   │  • finish_run(status, emails_seen, emails_moved)  │
   └───────────────────────────────────────────────────┘
 ```

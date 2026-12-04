@@ -444,11 +444,44 @@ def _execute_run(
     finally:
         audit.log_decisions(run_id, decisions, outcomes)
 
+    _learn_rules_from_llm_moves(learner, decisions, outcomes)
+
     emails_moved = sum(1 for v in outcomes.values() if v)
     elapsed = time.monotonic() - run_start
     logger.info("── Run %s completed (%.1fs) ──", short_id, elapsed)
 
     return len(eligible), emails_moved, move_error
+
+
+def _learn_rules_from_llm_moves(
+    learner: Learner,
+    decisions: list[MoveDecision],
+    outcomes: dict[str, bool],
+) -> None:
+    """Create auto rules from this run's completed LLM moves.
+
+    Must run after the decisions are in audit_log: the learner counts moved rows.
+    """
+    seen: set[tuple] = set()
+    for d in decisions:
+        if d.classification is None or d.classification.source != "llm":
+            continue
+        if not outcomes.get(d.email_id):
+            continue
+        f = d.features
+        key = (f.from_address, f.from_domain, f.list_id, d.classification.folder_path)
+        if key in seen:
+            continue
+        seen.add(key)
+        try:
+            learner.maybe_create_rule(
+                from_address=f.from_address,
+                from_domain=f.from_domain,
+                list_id=f.list_id,
+                target_folder=d.classification.folder_path,
+            )
+        except Exception:
+            logger.exception("Rule learning failed for %s", d.email_id)
 
 
 def _load_folder_descriptions(cfg: Config, db: Database, valid_paths: set[str]) -> str:
