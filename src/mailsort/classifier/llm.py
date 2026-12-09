@@ -33,7 +33,7 @@ Preview: {preview}
 
 Respond with ONLY a JSON object, no markdown, no explanation:
 {{
-  "folder": "INBOX/Affairs/Banks",
+  "folder": "<exact folder path from the list above>",
   "confidence": 0.92,
   "reasoning": "Chase bank transaction alert"
 }}
@@ -44,6 +44,18 @@ Rules:
 - If you're unsure, set confidence below 0.7
 - If the email doesn't fit any folder well, use "INBOX" with low confidence
 """
+
+
+def normalise_folder_path(path: str, valid_paths: set[str]) -> str | None:
+    """Return the form of *path* that is in *valid_paths*, adding or dropping
+    an ``INBOX/`` prefix if needed; None if neither form is valid."""
+    if path in valid_paths:
+        return path
+    if path.startswith("INBOX/") and path[len("INBOX/"):] in valid_paths:
+        return path[len("INBOX/"):]
+    if f"INBOX/{path}" in valid_paths:
+        return f"INBOX/{path}"
+    return None
 
 
 class LLMClassifier:
@@ -150,6 +162,7 @@ class LLMClassifier:
         folder = result.get("folder", "INBOX")
         confidence = result.get("confidence", 0.0)
 
+        folder = normalise_folder_path(folder, self._valid_folder_paths) or folder
         if folder not in self._valid_folder_paths:
             logger.warning("LLM returned unknown folder '%s', falling back to INBOX", folder)
             folder = "INBOX"

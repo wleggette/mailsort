@@ -1194,3 +1194,14 @@ def test_llm_verdict_not_moved_creates_no_rule(db: Database, run_kwargs):
     _llm_run(db, **run_kwargs)
 
     assert _auto_rule(db) is None
+
+
+def test_classification_version_changes_with_prompt_template(db: Database, monkeypatch):
+    """A change to the classification prompt invalidates cached LLM verdicts."""
+    import mailsort.orchestrator as orch
+    _update_classification_version(db, "desc", "model")
+    hash1 = db.execute("SELECT value FROM learner_state WHERE key='classification_version'").fetchone()["value"]
+    monkeypatch.setattr(orch, "CLASSIFICATION_PROMPT", "a different prompt {folder_descriptions}")
+    _update_classification_version(db, "desc", "model")
+    hash2 = db.execute("SELECT value FROM learner_state WHERE key='classification_version'").fetchone()["value"]
+    assert hash1 != hash2

@@ -8,7 +8,7 @@ a tiered approach: thread context → rule engine → LLM cache → LLM. First m
 ```
 1. Assign a unique run_id for this scan
 2. Extract features from all inbox emails (including threadId)
-3. Compute classification_version (hash of folder descriptions + LLM model)
+3. Compute classification_version (hash of prompt template + folder descriptions + LLM model)
 4. Resolve classification: thread context → rule engine → LLM cache → LLM
 5. Build a MoveDecision for each email (confidence gate)
 6. Apply post-classification eligibility gates (unread, flagged, too_new)

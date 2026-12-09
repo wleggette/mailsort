@@ -75,6 +75,26 @@ def test_parse_unknown_folder():
     assert result.confidence == 0.0
 
 
+def test_parse_strips_inbox_prefix_when_paths_have_none():
+    """Production paths have no INBOX/ prefix; Haiku sometimes adds one."""
+    clf = _make_classifier({"Affairs/Banks", "Affairs/Medical"})
+    result = clf._parse_response('{"folder": "INBOX/Affairs/Medical", "confidence": 0.9}')
+    assert result.folder_path == "Affairs/Medical"
+    assert result.confidence == 0.9
+
+
+def test_parse_adds_inbox_prefix_when_paths_have_it():
+    clf = _make_classifier()
+    result = clf._parse_response('{"folder": "Affairs/Banks", "confidence": 0.9}')
+    assert result.folder_path == "INBOX/Affairs/Banks"
+    assert result.confidence == 0.9
+
+
+def test_prompt_example_names_no_inbox_prefix():
+    from mailsort.classifier.llm import CLASSIFICATION_PROMPT
+    assert '"folder": "INBOX/' not in CLASSIFICATION_PROMPT
+
+
 def test_parse_missing_confidence():
     clf = _make_classifier()
     result = clf._parse_response('{"folder": "INBOX/Affairs/Banks"}')

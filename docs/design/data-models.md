@@ -160,7 +160,7 @@ Known keys:
 - `last_folder_scan` — ISO timestamp of the most recent Category 4 daily scan
 - `last_contacts_refresh` — ISO timestamp of the most recent contact refresh
 - `live_folder_paths` — JSON array of folder paths from the most recent run
-- `classification_version` — SHA-256 hash of folder descriptions + LLM model
+- `classification_version` — SHA-256 hash of the classification prompt template, folder descriptions and LLM model
 - `classification_version_changed_at` — ISO timestamp of last version change
 - `description_regeneration` — JSON status of the last folder-description
   regeneration (state, start and finish times, counts, error, the model's notes)

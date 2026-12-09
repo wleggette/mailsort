@@ -31,7 +31,7 @@ from mailsort.classifier.features import (
     extract_features, load_contacts,
     refresh_contacts, should_refresh_contacts, mark_contacts_refreshed,
 )
-from mailsort.classifier.llm import LLMClassifier
+from mailsort.classifier.llm import CLASSIFICATION_PROMPT, LLMClassifier, normalise_folder_path
 from mailsort.classifier.pipeline import ClassificationPipeline
 from mailsort.classifier.rules import RuleEngine
 from mailsort.config import Config
@@ -513,16 +513,7 @@ def _load_folder_descriptions(cfg: Config, db: Database, valid_paths: set[str]) 
 
 
 def _normalise_folder_path(path: str, valid_paths: set[str]) -> str | None:
-    """Return the canonical form of *path* if it matches a valid path, else None.
-
-    Tries the path as-is first, then with an ``INBOX/`` prefix.
-    """
-    if path in valid_paths:
-        return path
-    prefixed = f"INBOX/{path}"
-    if prefixed in valid_paths:
-        return prefixed
-    return None
+    return normalise_folder_path(path, valid_paths)
 
 
 def _update_classification_version(
@@ -537,7 +528,7 @@ def _update_classification_version(
     returned.
     """
     version_hash = hashlib.sha256(
-        f"{folder_descriptions}\n{llm_model}".encode()
+        f"{CLASSIFICATION_PROMPT}\n{folder_descriptions}\n{llm_model}".encode()
     ).hexdigest()
 
     row = db.execute(
