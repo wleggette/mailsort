@@ -692,6 +692,12 @@ def bootstrap_rules(jmap_client, max_per_folder: int = 50):
 
 ### Folder Description Generation
 
+Every folder without a description gets one sentence, written from up to 15
+sample emails in one request per folder to the classification model
+(`classification.llm_model`). This happens at bootstrap and when a scheduled run
+finds a new folder. The prompt and function below are that path; regeneration,
+in the next section, uses a different prompt and length limit.
+
 ```python
 FOLDER_DESCRIPTION_PROMPT = """You are helping configure an email classifier.
 Given a folder name and a sample of email subjects and senders stored in it,
@@ -738,10 +744,57 @@ Descriptions are generated automatically via `classifier/descriptions.py`:
 - **During scheduled runs:** the orchestrator calls
   `generate_descriptions_for_new_folders()` to handle any folders added since
   the last run
-- **Never overwritten:** existing descriptions are never replaced automatically.
-  Change them manually via config overrides if needed.
-- **Config overrides win:** `folder_description_overrides` in config.yaml
-  takes precedence when loading descriptions for the LLM prompt
+- **Never overwritten automatically:** a scheduled run never replaces an
+  existing description. The operator replaces them by regeneration, below, or by
+  config overrides, the `folder_description_overrides` map in config.yaml.
+- **Config overrides win:** they take precedence when loading descriptions for
+  the LLM prompt
+
+### Folder Description Regeneration
+
+Regeneration rewrites descriptions on the operator's request, from the web UI
+or `mailsort describe`. It writes all folders together in one request to the
+description model, `classification.description_model`, which is Claude Opus 5.5
+by default. Confusable folders are folders whose mail the classifier or the
+operator has mixed up, or whose scopes overlap. Writing them together means each
+such pair is decided once and its exclusion appears in both descriptions.
+New-folder generation above is per folder, on the classification model, because
+a scheduled run cannot wait several minutes.
+
+The request has three parts:
+
+- **The skill.** `src/mailsort/skills/folder-descriptions/SKILL.md` is the
+  system prompt, with its front matter removed. It sets the procedure, the
+  rubric and the common failure modes. The rubric asks for a scope stated as a
+  kind of mail, example identifiers, and at most 300 characters. It also asks for
+  exclusions of the form "Not <mail> (<folder>)" on both sides of each
+  confusable pair. The same file is the Claude Code
+  skill, through the symlink `.claude/skills/folder-descriptions`; it lives in
+  the package because the Docker image copies only `src/`.
+- **The evidence bundle** from `classifier/description_evidence.py`. Per
+  folder it gives operator-filed senders with sample subjects, list-ids, active
+  rules, LLM moves (mail the classifier moved), and misroutes in both
+  directions. Misroutes are corrections of
+  mailsort moves and LLM suggestions the operator filed elsewhere. A global part
+  lists the misroute pairs and the senders filed to more than one folder.
+  `python -m mailsort.classifier.description_evidence <db>` prints it.
+- **The task**: the folders to write, and the fixed folders. A fixed folder
+  keeps its current text, which is sent so that the new descriptions agree with
+  it. A manual row (`source = 'manual'`) is a description the operator wrote; an
+  auto row (`source = 'auto'`) was generated. Regenerate-all keeps manual rows
+  fixed unless "include manual" is chosen. Regenerating one folder keeps every
+  other folder fixed and replaces that folder even when it is manual. Config
+  overrides are always fixed.
+
+The reply is JSON constrained by a schema: one description per requested folder
+and a list of notes for the operator, such as a rule that contradicts his
+filings. Generated rows are stored with `source = 'auto'`. When the request
+fails, nothing is stored. A description change alters the classification
+version, the hash of all descriptions and the model that keys reused LLM
+results (`classification.md` § Cache Invalidation). So every email's LLM verdict
+is recomputed on the next run.
+
+### Loading Folder Descriptions
 
 Descriptions are loaded at runtime by merging DB + config overrides, filtered
 to only include folders that exist in the mailbox tree. Config override paths

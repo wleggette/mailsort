@@ -118,7 +118,7 @@ Populated during bootstrap and refreshed daily by the orchestrator via
 CREATE TABLE folder_descriptions (
     folder_path TEXT PRIMARY KEY,
     description TEXT NOT NULL,
-    source TEXT NOT NULL,  -- 'auto' (bootstrap-generated) | 'manual' (config override)
+    source TEXT NOT NULL,  -- 'auto' (generated) | 'manual' (written by the operator)
     generated_at TEXT NOT NULL,
     updated_at TEXT NOT NULL
 );
@@ -162,6 +162,8 @@ Known keys:
 - `live_folder_paths` — JSON array of folder paths from the most recent run
 - `classification_version` — SHA-256 hash of folder descriptions + LLM model
 - `classification_version_changed_at` — ISO timestamp of last version change
+- `description_regeneration` — JSON status of the last folder-description
+  regeneration (state, start and finish times, counts, error, the model's notes)
 
 ### Sessions
 

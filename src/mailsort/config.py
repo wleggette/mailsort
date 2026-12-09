@@ -54,6 +54,7 @@ class ClassificationConfig(BaseModel):
     auto_rule_thresholds: AutoRuleThresholdsConfig = Field(default_factory=AutoRuleThresholdsConfig)
     auto_rule_domain_coherence: float = 0.80
     llm_model: str = "claude-haiku-4-5-20251001"
+    description_model: str = "claude-opus-5-5"  # folder-description regeneration
     llm_max_preview_chars: int = 500
     llm_use_preview: bool = True
     llm_allow_known_contacts: bool = True

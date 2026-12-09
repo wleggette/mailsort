@@ -167,19 +167,31 @@ Contacts synced from Fastmail.
 
 ### 8. Folders (`/folders`)
 
-Folder structure and descriptions with regeneration.
+The Folders page lists every folder with its description and source, and lets
+the operator regenerate descriptions for one folder or for all of them.
+Regeneration is described in `learning.md` § Folder Description Regeneration.
 
 - **Tree view** or indented table showing folder hierarchy
 - Columns: folder path, description, source (auto/manual), email count (from audit_log)
 - **Highlight support** — `?highlight=FolderA,FolderB` scrolls to and highlights
   specified folders (yellow background). Used by analysis page cross-links.
 - **Excluded folders** shown grayed out with the matching pattern
-- **Per-folder regeneration** — "Regenerate" link on each row (hidden for manual
-  overrides, stale, or excluded folders). POSTs to `/folders/regenerate`, fetches
-  fresh email samples via JMAP, calls the LLM, and replaces the description.
-- **Bulk regeneration** — "Regenerate All" button in the page header with JS
-  confirmation dialog. POSTs to `/folders/regenerate-all`.
-- **Flash messages** — success/error feedback after regeneration via query param.
+- **Per-folder regeneration** — "Regenerate" link on each row (hidden for stale
+  folders, which are no longer in Fastmail, and excluded folders; a manual row
+  asks for confirmation). POSTs to `/folders/regenerate`, which rewrites that
+  folder's description while every other folder keeps its text, and replaces it
+  even when it is manual.
+- **Bulk regeneration** — "Regenerate All" button with an "include manual"
+  checkbox and a confirmation dialog. POSTs to `/folders/regenerate-all`, which
+  rewrites every folder except manual rows (unless the box is ticked) and config
+  overrides.
+- **Background run and status** — both routes start the regeneration in a
+  thread and redirect at once, because one request to the description model
+  takes several minutes. A request for 39 folders took 454 seconds on 2026-12-08. One
+  regeneration runs at a time. A banner shows the run in progress, or the last
+  run's counts, error and the model's notes.
+- **Flash messages** — the `msg` query parameter carries the confirmation that
+  a regeneration started, or the error that stopped it starting.
 
 ### 9. Settings (`/settings`)
 

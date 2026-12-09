@@ -8,6 +8,25 @@
 </div>
 {% endif %}
 
+{% if regeneration %}
+<div class="mb-4 px-4 py-3 rounded-lg text-sm border {{ 'bg-red-50 text-red-700 border-red-200' if regeneration.state == 'failed' else 'bg-gray-50 text-gray-700 border-gray-200' }}">
+  {% if regeneration.state == 'running' and regeneration_running %}
+    Regenerating {{ regeneration.folder or 'all folders' }} with {{ regeneration.model }}, started <span data-utc="{{ regeneration.started_at }}">{{ regeneration.started_at }}</span>. Reload to check.
+  {% elif regeneration.state == 'running' %}
+    A regeneration started <span data-utc="{{ regeneration.started_at }}">{{ regeneration.started_at }}</span> did not finish (the service restarted).
+  {% else %}
+    Last regeneration ({{ regeneration.folder or 'all folders' }}, {{ regeneration.model }}) finished <span data-utc="{{ regeneration.finished_at }}">{{ regeneration.finished_at }}</span>:
+    {{ regeneration.succeeded or 0 }} written, {{ regeneration.skipped or 0 }} kept, {{ regeneration.failed or 0 }} failed.
+    {% if regeneration.error %}<span class="font-medium">{{ regeneration.error }}</span>{% endif %}
+    {% if regeneration.notes %}
+    <details class="mt-2"><summary class="cursor-pointer">{{ regeneration.notes|length }} note(s) from the model</summary>
+      <ul class="list-disc ml-5 mt-1">{% for n in regeneration.notes %}<li>{{ n }}</li>{% endfor %}</ul>
+    </details>
+    {% endif %}
+  {% endif %}
+</div>
+{% endif %}
+
 <div class="mb-6 flex items-center justify-between">
   <div>
     <h1 class="text-2xl font-semibold text-gray-900">Folders</h1>
@@ -17,8 +36,14 @@
     </p>
   </div>
   {% if folders %}
-  <form method="post" action="/folders/regenerate-all" onsubmit="return confirm('Regenerate descriptions for all {{ folders|length }} folders? This will call the LLM for each folder.')">
-    <button type="submit" class="inline-flex items-center px-3 py-1.5 text-xs font-medium rounded-md text-indigo-700 bg-indigo-50 hover:bg-indigo-100 border border-indigo-200 transition-colors">
+  <form method="post" action="/folders/regenerate-all" class="flex items-center gap-3"
+        onsubmit="return confirm(this.include_manual.checked
+          ? 'Regenerate descriptions for all folders, replacing your manual ones? One Opus request, several minutes.'
+          : 'Regenerate descriptions for all folders except manual ones? One Opus request, several minutes.')">
+    <label class="text-xs text-gray-600 inline-flex items-center gap-1">
+      <input type="checkbox" name="include_manual" value="1"> include manual
+    </label>
+    <button type="submit" {{ 'disabled' if regeneration_running }} class="inline-flex items-center px-3 py-1.5 text-xs font-medium rounded-md text-indigo-700 bg-indigo-50 hover:bg-indigo-100 border border-indigo-200 transition-colors disabled:opacity-50">
       <svg class="w-3.5 h-3.5 mr-1.5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15"/></svg>
       Regenerate All
     </button>
@@ -61,10 +86,11 @@
           <td class="px-4 py-2 text-sm text-right text-gray-900 align-top">{{ f.email_count }}</td>
           <td class="px-4 py-2 text-sm text-gray-500 align-top whitespace-nowrap" data-utc="{{ f.updated_at or '' }}" data-utc-format="short">{{ f.updated_at[:16] if f.updated_at else '—' }}</td>
           <td class="px-4 py-2 text-right align-top">
-            {% if f.source != 'manual' and not f.stale and not f.excluded %}
-            <form method="post" action="/folders/regenerate" class="inline">
+            {% if not f.stale and not f.excluded %}
+            <form method="post" action="/folders/regenerate" class="inline"
+                  {% if f.source == 'manual' %}onsubmit='return confirm({{ ("Replace your manual description of " ~ f.path ~ "?")|tojson }})'{% endif %}>
               <input type="hidden" name="folder_path" value="{{ f.path }}">
-              <button type="submit" class="text-xs text-indigo-600 hover:text-indigo-800 hover:underline" title="Regenerate description for {{ f.path }}">Regenerate</button>
+              <button type="submit" {{ 'disabled' if regeneration_running }} class="text-xs text-indigo-600 hover:text-indigo-800 hover:underline disabled:opacity-50" title="Regenerate description for {{ f.path }}">Regenerate</button>
             </form>
             {% endif %}
           </td>

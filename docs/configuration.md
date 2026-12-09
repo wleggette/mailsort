@@ -44,6 +44,7 @@ classification:
     sender_domain: 5        # Broad scope — more evidence required
   auto_rule_domain_coherence: 0.80  # 80%+ of domain moves must go to same folder
   llm_model: "claude-haiku-4-5-20251001"
+  description_model: "claude-opus-5-5"
   llm_max_preview_chars: 500
   llm_use_preview: true             # Send email preview text to the LLM
   llm_allow_known_contacts: true    # If false, skip LLM for known contacts
@@ -166,6 +167,7 @@ logging_config:
 |-------|---------|-------------|
 | `auto_rule_domain_coherence` | `0.80` | Min coherence for domain rules |
 | `llm_model` | `claude-haiku-4-5-20251001` | Anthropic model for classification |
+| `description_model` | `claude-opus-5-5` | Anthropic model for folder-description regeneration (web UI and `mailsort describe`) |
 | `llm_max_preview_chars` | `500` | Max preview chars sent to LLM |
 | `llm_use_preview` | `true` | Send email preview to LLM |
 | `llm_allow_known_contacts` | `true` | Allow LLM for known contacts |

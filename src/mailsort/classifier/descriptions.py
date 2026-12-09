@@ -1,12 +1,14 @@
-"""Folder description generation and regeneration — LLM-based with fallback.
+"""Folder description generation and regeneration.
 
-Generates a concise one-sentence description of a folder based on its name
-and sample emails. Uses the LLM when available, falls back to a simple
-name-based placeholder otherwise.
+New folders get a one-sentence description from a few sample emails, written
+by the classification model (or a name-based placeholder without an API key);
+existing descriptions are never replaced automatically.
 
-Initial generation only creates descriptions for folders that don't have one.
-Regeneration (user-initiated) replaces existing descriptions with fresh
-LLM-generated ones based on recent email samples.
+Regeneration, started by the operator from the web UI, uses the
+folder-descriptions skill with the description model (Opus by default): all
+folders are written in one request from the evidence bundle, so exclusions
+between confusable folders agree. Regenerate-all keeps manual rows unless asked
+to include them; regenerating one folder replaces that folder's row.
 """
 
 from __future__ import annotations
@@ -31,6 +33,7 @@ class RegenerationResult:
     skipped: bool = False
     skip_reason: str = ""
     error: str = ""
+    notes: list[str] = field(default_factory=list)
 
     @property
     def success(self) -> bool:
@@ -42,6 +45,8 @@ class BulkRegenerationReport:
     """Summary of a bulk regeneration operation."""
 
     results: list[RegenerationResult] = field(default_factory=list)
+    notes: list[str] = field(default_factory=list)
+    error: str = ""
 
     @property
     def succeeded(self) -> int:
@@ -198,140 +203,256 @@ def generate_descriptions_for_new_folders(
     return count
 
 
+
+
 # ---------------------------------------------------------------------------
-# Regeneration (user-initiated)
+# Regeneration (user-initiated): the folder-descriptions skill with Opus
 # ---------------------------------------------------------------------------
+
+REGENERATION_STATUS_KEY = "description_regeneration"
+
+
+def _current_rows(db: Database) -> dict[str, dict]:
+    return {
+        r["folder_path"]: {"description": r["description"], "source": r["source"]}
+        for r in db.execute("SELECT folder_path, description, source FROM folder_descriptions")
+    }
+
+
+def _store(db: Database, folder_path: str, description: str) -> None:
+    db.execute(
+        "INSERT INTO folder_descriptions (folder_path, description, source, generated_at, updated_at) "
+        "VALUES (?, ?, 'auto', datetime('now'), datetime('now')) "
+        "ON CONFLICT(folder_path) DO UPDATE SET description = excluded.description, "
+        "source = 'auto', updated_at = excluded.updated_at",
+        (folder_path, description),
+    )
+
+
+def _generate(db, folder_paths, excluded_paths, targets, fixed, *, api_key, model, client):
+    from mailsort.classifier.description_evidence import build_evidence
+    from mailsort.classifier.description_skill import generate_descriptions
+
+    evidence = build_evidence(db, folder_paths, excluded_paths=excluded_paths)
+    return generate_descriptions(
+        evidence=evidence, target_paths=targets, fixed=fixed,
+        api_key=api_key, model=model, client=client,
+    )
+
+
+def regenerate_all_descriptions(
+    db: Database,
+    folder_paths: list[str] | set[str],
+    *,
+    model: str,
+    excluded_paths: list[str] | set[str] = (),
+    anthropic_api_key: str = "",
+    folder_description_overrides: dict[str, str] | None = None,
+    include_manual: bool = False,
+    only: list[str] | set[str] | None = None,
+    client=None,
+) -> BulkRegenerationReport:
+    """Regenerate descriptions for all classifier folders in one request.
+
+    Manual rows are kept and sent as fixed text unless *include_manual*;
+    config overrides are always kept. With *only*, just those folders are
+    written (manual or not) and every other folder is fixed. On failure
+    nothing is stored.
+    """
+    report = BulkRegenerationReport()
+    paths = sorted(set(folder_paths))
+    overrides = folder_description_overrides or {}
+    current = _current_rows(db)
+
+    targets: list[str] = []
+    fixed: dict[str, str] = {}
+    if only is not None:
+        paths = sorted(set(paths) | set(only))
+    for p in paths:
+        if only is not None and p not in only:
+            if p in overrides or p in current:
+                fixed[p] = overrides.get(p) or current[p]["description"]
+        elif p in overrides:
+            fixed[p] = overrides[p]
+            report.results.append(RegenerationResult(p, skipped=True, skip_reason="manual override in config"))
+        elif only is None and not include_manual and current.get(p, {}).get("source") == "manual":
+            fixed[p] = current[p]["description"]
+            report.results.append(RegenerationResult(p, skipped=True, skip_reason="manual description kept"))
+        else:
+            targets.append(p)
+
+    if not targets:
+        return report
+    if not anthropic_api_key and client is None:
+        report.error = "no Anthropic API key configured"
+        return report
+
+    try:
+        gen = _generate(db, paths, excluded_paths, targets, fixed,
+                        api_key=anthropic_api_key, model=model, client=client)
+    except Exception as e:  # noqa: BLE001 - reported to the operator
+        logger.warning("Description regeneration failed: %s", e)
+        report.error = str(e)
+        return report
+
+    report.notes = gen.notes
+    for p in targets:
+        result = RegenerationResult(p, old_description=current.get(p, {}).get("description"))
+        if p in gen.descriptions:
+            _store(db, p, gen.descriptions[p])
+            result.new_description = gen.descriptions[p]
+        else:
+            result.error = "missing from the model's reply"
+        report.results.append(result)
+    db.commit()
+    logger.info(
+        "Regenerated %d folder description(s) with %s; %d kept, %d missing",
+        report.succeeded, model, report.skipped, report.failed,
+    )
+    return report
 
 
 def regenerate_folder_description(
     db: Database,
     folder_path: str,
-    emails: list[JMAPEmail],
+    folder_paths: list[str] | set[str],
     *,
+    model: str,
+    excluded_paths: list[str] | set[str] = (),
     anthropic_api_key: str = "",
-    llm_model: str = "claude-haiku-4-5-20251001",
     folder_description_overrides: dict[str, str] | None = None,
+    client=None,
 ) -> RegenerationResult:
-    """Regenerate the description for a single folder.
+    """Regenerate one folder's description with every other folder's text fixed.
 
-    Unlike initial generation, this replaces an existing description.
-    If the LLM call fails, the old description is kept and the error is
-    reported — no fallback to a generic placeholder.
-
-    Returns a RegenerationResult with old/new descriptions and status.
+    Replaces the folder's row even when it is manual: the operator asked for it.
     """
     result = RegenerationResult(folder_path=folder_path)
-
-    # Skip if manual override exists in config
-    if folder_description_overrides and folder_path in folder_description_overrides:
+    overrides = folder_description_overrides or {}
+    if folder_path in overrides:
         result.skipped = True
         result.skip_reason = "manual override in config"
         return result
 
-    # Fetch the old description (if any)
-    existing = db.execute(
-        "SELECT description FROM folder_descriptions WHERE folder_path = ?",
-        (folder_path,),
-    ).fetchone()
-    if existing:
-        result.old_description = existing["description"]
-
-    # Require an API key for regeneration (no fallback)
-    if not anthropic_api_key:
+    current = _current_rows(db)
+    result.old_description = current.get(folder_path, {}).get("description")
+    if not anthropic_api_key and client is None:
         result.error = "no Anthropic API key configured"
         return result
 
-    if not emails:
-        result.error = "no sample emails available"
-        return result
+    paths = sorted(set(folder_paths) | {folder_path})
+    fixed = {p: current[p]["description"] for p in paths if p != folder_path and p in current}
+    fixed.update({p: d for p, d in overrides.items() if p in paths and p != folder_path})
 
-    # Generate via LLM
     try:
-        new_desc = _generate_via_llm(
-            folder_path, emails,
-            api_key=anthropic_api_key,
-            model=llm_model,
-        )
-    except Exception as e:
-        logger.warning("LLM regeneration failed for %s: %s", folder_path, e)
+        gen = _generate(db, paths, excluded_paths, [folder_path], fixed,
+                        api_key=anthropic_api_key, model=model, client=client)
+    except Exception as e:  # noqa: BLE001 - reported to the operator
+        logger.warning("Regeneration failed for %s: %s", folder_path, e)
         result.error = str(e)
         return result
 
+    result.notes = gen.notes
+    new_desc = gen.descriptions.get(folder_path)
     if not new_desc:
-        result.error = "LLM returned empty description"
+        result.error = "missing from the model's reply"
         return result
-
-    # Store (replace existing or insert new)
-    try:
-        db.execute(
-            "INSERT OR REPLACE INTO folder_descriptions "
-            "(folder_path, description, source, generated_at, updated_at) "
-            "VALUES (?, ?, 'auto', datetime('now'), datetime('now'))",
-            (folder_path, new_desc),
-        )
-        db.commit()
-    except Exception as e:
-        logger.exception("Failed to store regenerated description for %s", folder_path)
-        result.error = f"database error: {e}"
-        return result
-
+    _store(db, folder_path, new_desc)
+    db.commit()
     result.new_description = new_desc
-    logger.info(
-        "Regenerated description for %s: %r → %r",
-        folder_path, result.old_description, new_desc,
-    )
+    logger.info("Regenerated description for %s: %r → %r", folder_path, result.old_description, new_desc)
     return result
 
 
-def regenerate_descriptions_for_folders(
-    db: Database,
-    jmap: "JMAPClient",
-    tree: "MailboxTree",
-    folder_paths: list[str],
+def classifier_folders(db: Database, exclude_patterns: list[str]) -> tuple[list[str], list[str]]:
+    """Return (classifier folders, excluded folders) from the last run's folder list."""
+    import fnmatch
+    import json
+
+    row = db.execute("SELECT value FROM learner_state WHERE key = 'live_folder_paths'").fetchone()
+    live = sorted(json.loads(row["value"])) if row else []
+    known = {r["folder_path"] for r in db.execute("SELECT folder_path FROM folder_descriptions")}
+    excluded = sorted(
+        p for p in known - set(live)
+        if any(fnmatch.fnmatch(p, pat) for pat in exclude_patterns)
+    )
+    return live, excluded
+
+
+def _set_status(db: Database, status: dict) -> None:
+    import json
+
+    db.execute(
+        "INSERT OR REPLACE INTO learner_state (key, value) VALUES (?, ?)",
+        (REGENERATION_STATUS_KEY, json.dumps(status)),
+    )
+    db.commit()
+
+
+def read_regeneration_status(db: Database) -> dict | None:
+    import json
+
+    row = db.execute(
+        "SELECT value FROM learner_state WHERE key = ?", (REGENERATION_STATUS_KEY,)
+    ).fetchone()
+    return json.loads(row["value"]) if row else None
+
+
+def run_regeneration_job(
+    cfg,
     *,
-    anthropic_api_key: str = "",
-    llm_model: str = "claude-haiku-4-5-20251001",
-    folder_description_overrides: dict[str, str] | None = None,
-    sample_limit: int = 50,
-) -> BulkRegenerationReport:
-    """Regenerate descriptions for multiple folders.
+    folder_path: str | None = None,
+    include_manual: bool = False,
+    client=None,
+) -> None:
+    """Run a regeneration and record its progress in learner_state.
 
-    Fetches fresh email samples via JMAP for each folder and regenerates
-    the description. Returns a report with per-folder results.
+    One Opus request takes several minutes, so the web routes run this in a
+    thread with its own database connection.
     """
-    from mailsort.jmap.client import JMAPClient
-    from mailsort.jmap.mailbox_tree import MailboxTree
+    from datetime import datetime, timezone
 
-    report = BulkRegenerationReport()
+    def now() -> str:
+        return datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
 
-    for folder_path in sorted(folder_paths):
-        mailbox_id = tree.id_for(folder_path)
-        if not mailbox_id:
-            report.results.append(RegenerationResult(
-                folder_path=folder_path,
-                skipped=True,
-                skip_reason="folder not found in mailbox tree",
-            ))
-            continue
-
-        # Fetch sample emails
-        try:
-            email_ids = jmap.query_folder_emails(mailbox_id, limit=sample_limit)
-            emails = jmap.get_emails(email_ids) if email_ids else []
-        except Exception as e:
-            logger.warning("Failed to fetch emails for %s: %s", folder_path, e)
-            report.results.append(RegenerationResult(
-                folder_path=folder_path,
-                error=f"JMAP fetch failed: {e}",
-            ))
-            continue
-
-        result = regenerate_folder_description(
-            db, folder_path, emails,
-            anthropic_api_key=anthropic_api_key,
-            llm_model=llm_model,
-            folder_description_overrides=folder_description_overrides,
+    db = Database(cfg.db_path)
+    db.connect()
+    status = {
+        "state": "running", "started_at": now(), "folder": folder_path,
+        "include_manual": include_manual, "model": cfg.classification.description_model,
+    }
+    try:
+        _set_status(db, status)
+        folders, excluded = classifier_folders(db, cfg.exclude_folder_patterns)
+        if not folders:
+            raise RuntimeError("no folder list yet; it is recorded by the first scheduled run")
+        common = dict(
+            model=cfg.classification.description_model,
+            excluded_paths=excluded,
+            anthropic_api_key=cfg.anthropic_api_key,
+            folder_description_overrides=cfg.folder_description_overrides,
+            client=client,
         )
-        report.results.append(result)
-
-    return report
+        if folder_path:
+            r = regenerate_folder_description(db, folder_path, folders, **common)
+            status.update(
+                state="failed" if r.error else "done",
+                succeeded=int(r.success), skipped=int(r.skipped), failed=int(bool(r.error)),
+                error=r.error or r.skip_reason, notes=r.notes,
+            )
+        else:
+            rep = regenerate_all_descriptions(db, folders, include_manual=include_manual, **common)
+            status.update(
+                state="failed" if rep.error else "done",
+                succeeded=rep.succeeded, skipped=rep.skipped, failed=rep.failed,
+                error=rep.error, notes=rep.notes,
+            )
+    except Exception as e:  # noqa: BLE001 - recorded for the folders page
+        logger.exception("Description regeneration job failed")
+        status.update(state="failed", error=str(e))
+    finally:
+        status["finished_at"] = now()
+        try:
+            _set_status(db, status)
+        finally:
+            db.close()

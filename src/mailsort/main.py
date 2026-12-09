@@ -344,13 +344,17 @@ def bootstrap(ctx: click.Context, max_per_folder: int) -> None:
 @click.option("--folder", "folders", multiple=True, help="Regenerate for a specific folder path (repeatable)")
 @click.option("--pattern", "patterns", multiple=True, help="Regenerate for folders matching a glob pattern (repeatable)")
 @click.option("--all", "all_folders", is_flag=True, help="Regenerate for all folders")
+@click.option("--include-manual", is_flag=True, help="With --all, also replace manual descriptions")
 @click.option("--dry-run", "dry_run", is_flag=True, help="Show which folders would be regenerated without doing it")
 @click.pass_context
-def describe(ctx: click.Context, folders: tuple[str, ...], patterns: tuple[str, ...], all_folders: bool, dry_run: bool) -> None:
-    """Regenerate folder descriptions using fresh email samples.
+def describe(ctx: click.Context, folders: tuple[str, ...], patterns: tuple[str, ...], all_folders: bool,
+             include_manual: bool, dry_run: bool) -> None:
+    """Regenerate folder descriptions with the folder-descriptions skill.
 
-    Fetches recent emails from each target folder and asks the LLM to
-    produce a new description. Manual overrides from config are skipped.
+    One request to the description model (classification.description_model)
+    writes the named folders with every other folder in view. --all keeps
+    manual descriptions unless --include-manual; folders named with --folder
+    or --pattern are replaced even when manual. Config overrides are skipped.
 
     At least one of --folder, --pattern, or --all is required.
     """
@@ -391,17 +395,26 @@ def describe(ctx: click.Context, folders: tuple[str, ...], patterns: tuple[str, 
                     click.echo(f"  {p}{suffix}")
                 return
 
-            from mailsort.classifier.descriptions import regenerate_descriptions_for_folders
+        from mailsort.classifier.descriptions import classifier_folders, regenerate_all_descriptions
 
-            click.echo(f"Regenerating descriptions for {len(target_paths)} folder(s)\u2026")
-            report = regenerate_descriptions_for_folders(
-                db, jmap, tree, target_paths,
-                anthropic_api_key=cfg.anthropic_api_key,
-                llm_model=cfg.classification.llm_model,
-                folder_description_overrides=cfg.folder_description_overrides,
-            )
-
-            _report_describe_results(report)
+        click.echo(
+            f"Regenerating descriptions for {len(target_paths)} folder(s) with "
+            f"{cfg.classification.description_model}; this takes several minutes\u2026"
+        )
+        report = regenerate_all_descriptions(
+            db, tree.all_folder_paths(),
+            model=cfg.classification.description_model,
+            excluded_paths=classifier_folders(db, cfg.exclude_folder_patterns)[1],
+            anthropic_api_key=cfg.anthropic_api_key,
+            folder_description_overrides=cfg.folder_description_overrides,
+            include_manual=include_manual,
+            only=None if all_folders else target_paths,
+        )
+        if report.error:
+            click.echo(f"Error: {report.error}", err=True)
+        _report_describe_results(report)
+        for note in report.notes:
+            click.echo(f"  note: {note}")
 
 
 def _resolve_describe_targets(
