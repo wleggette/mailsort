@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import logging
 
+import pytest
 from click.testing import CliRunner
 
 from mailsort.config import Config, ClassificationConfig, FastmailConfig, SchedulerConfig, LoggingConfig
@@ -46,6 +47,75 @@ def test_json_formatter_with_exception():
     assert data["level"] == "ERROR"
     assert "exception" in data
     assert "ValueError" in data["exception"]
+
+
+# ------------------------------------------------------------------
+# Log file rotation
+# ------------------------------------------------------------------
+
+@pytest.fixture
+def restore_root_logging():
+    root = logging.getLogger()
+    saved_handlers, saved_level = root.handlers[:], root.level
+    yield
+    for h in root.handlers:
+        h.close()
+    root.handlers[:] = saved_handlers
+    root.setLevel(saved_level)
+
+
+def test_logging_config_yaml_sets_rotation_limits(tmp_path, restore_root_logging):
+    """The logging_config keys used in the kaylix production config reach the handler."""
+    import logging.handlers
+    from mailsort.config import load_config
+    from mailsort.main import setup_logging
+
+    log_file = tmp_path / "mailsort.log"
+    config_file = tmp_path / "config.yaml"
+    config_file.write_text(
+        "logging_config:\n"
+        "  level: INFO\n"
+        f"  file: \"{log_file}\"\n"
+        "  max_size_mb: 50\n"
+        "  backup_count: 3\n"
+        "  format: text\n"
+    )
+    setup_logging(load_config(config_file, require_secrets=False))
+
+    handlers = logging.getLogger().handlers
+    assert len(handlers) == 1
+    handler = handlers[0]
+    assert isinstance(handler, logging.handlers.RotatingFileHandler)
+    # max_size_mb is MiB: the 50 cap is 52,428,800 bytes, not 50,000,000.
+    assert handler.maxBytes == 50 * 1024 * 1024
+    assert handler.backupCount == 3
+
+
+def test_log_file_rotates_after_handlers_are_closed(tmp_path, restore_root_logging):
+    """Rotation still happens after uvicorn.Config's dictConfig closes every handler.
+
+    `mailsort start` builds a uvicorn.Config for the web UI after setup_logging;
+    its logging.config.dictConfig call closes all existing handlers.
+    """
+    from mailsort.main import setup_logging
+
+    log_file = tmp_path / "mailsort.log"
+    cfg = Config(
+        fastmail_api_token="test-token",
+        logging_config=LoggingConfig(file=str(log_file), max_size_mb=1, backup_count=2),
+    )
+    setup_logging(cfg)
+    for h in logging.getLogger().handlers:
+        h.close()
+
+    log = logging.getLogger("mailsort.test")
+    for i in range(30000):  # about 3.6 MB at ~120 bytes a line
+        log.info("line %d %s", i, "x" * 80)
+
+    names = sorted(p.name for p in tmp_path.iterdir())
+    assert names == ["mailsort.log", "mailsort.log.1", "mailsort.log.2"]
+    for name in names:
+        assert (tmp_path / name).stat().st_size <= 1024 * 1024
 
 
 # ------------------------------------------------------------------
