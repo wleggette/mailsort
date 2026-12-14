@@ -1,0 +1,26 @@
+checks:
+  - id: mailsort.health-answers
+    criterion: Docker's health check of the mailsort container, a request to its /health on port 8025, reports healthy.
+    areas: [mailsort]
+    class: read-only
+    plan: mailsort
+    services: [mailsort]
+    leg: k3s
+    command: acceptance/checks/mailsort-health.py
+    timeout: 30
+    paths: ["Dockerfile", "src/mailsort/health.py"]
+
+  - id: mailsort.last-run-recent
+    criterion: mailsort's last run, as its /health on port 8025 reports it, did not fail and started within the last 60 minutes.
+    areas: [mailsort]
+    class: read-only
+    plan: mailsort
+    services: [mailsort]
+    leg: session
+    needs: [mac]
+    command: acceptance/checks/mailsort-last-run.sh
+    timeout: 60
+    paths: ["src/mailsort/health.py", "src/mailsort/scheduler.py"]
+
+units:
+  - {kind: script, path: acceptance/tests/test_checks.py}
