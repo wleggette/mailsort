@@ -37,3 +37,4 @@ The page also lists the repo's unit test locations, which `accept unit` runs.
 | Location | Kind |
 |---|---|
 | `acceptance/tests/test_checks.py` | script |
+| `tests` | pytest |

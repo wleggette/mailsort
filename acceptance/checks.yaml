@@ -24,3 +24,4 @@ checks:
 
 units:
   - {kind: script, path: acceptance/tests/test_checks.py}
+  - {kind: pytest, path: tests}
