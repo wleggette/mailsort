@@ -1,0 +1,26 @@
+#!/bin/bash
+# house-style: managed by tools house-style/sync.py -- edit templates/ there, then re-sync.
+# Refuses a staged incident record (docs/incidents/YYYY-MM-DD-<slug>.md, dated 2026-12-18 or
+# later) that has no `Check:` line, or whose line cites an id in no catalogue (this repo's
+# acceptance/checks.yaml as staged, or ~/Workspace/*/acceptance/checks.yaml, as `plan check`
+# reads them) without saying `no check, <reason>`. The rule is
+# tools accept/accept_runner/close_rule.py. Passes with one notice when tools is not checked
+# out, because the check did not run, not because it passed.
+set -euo pipefail
+
+rule="${CLOSE_RULE:-$HOME/Workspace/tools/accept/accept_runner/close_rule.py}"
+
+# The list is read whole first: `git diff | grep -q` under pipefail fails with SIGPIPE when
+# grep stops at an early match, and `|| exit 0` would then skip the check.
+names=$(git diff --cached --name-only --diff-filter=AM)
+grep -qE '^docs/incidents/[^/]+\.md$' <<<"$names" || exit 0
+
+if [[ ! -f "$rule" ]]; then
+    echo "pre-commit: $rule not found; incident records not checked" >&2
+    exit 0
+fi
+
+python3 "$rule" incidents || {
+    echo "incidents: add a line \`Check: \`<id>\`\` (an id in a catalogue) or \`Check: no check, <reason>\`" >&2
+    exit 1
+}
