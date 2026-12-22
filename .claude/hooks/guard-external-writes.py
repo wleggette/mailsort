@@ -1,12 +1,10 @@
 #!/usr/bin/env python3
 # house-style: managed by tools house-style/sync.py -- edit templates/ there, then re-sync.
-"""PreToolUse guard for the sibling repos opened read-only: ~/Workspace/agents, ~/Workspace/kaylix, ~/Workspace/tools.
+"""PreToolUse guard for the sibling repos whose writes ask: ~/Workspace/kaylix.
 
 The workspace's multi-root `folders` make those repos Claude working directories, so
-reads there are unprompted -- which is wanted. The `ask` rules in settings.json cover
-the Edit/Write/NotebookEdit tools for every sibling but kaylix, but a write that arrives
-through Bash (sed -i, a redirect, cp) slips past them, and in auto mode Bash is the
-preferred edit path. So this asks for any Bash command touching those paths that is not
+reads there are unprompted. Siblings not named above are open for editing, and the git
+hooks check their commits against the plan's repo list. This asks for any Bash command touching those paths that is not
 recognizably a pure read. Unrecognized commands ask: the allowlist is the only way through.
 
 kaylix is guarded differently, because a kaylix change is written and committed in a
@@ -21,6 +19,8 @@ worktree under `.claude/worktrees/` and approved once, at the merge:
   every push while KAYLIX_PUSH_FOR names a plan: a grant made by the tools `grant` skill;
 - any other write to the main checkout asks.
 
+A T3 thread is never asked (T3_ROOTS).
+
 The command is tokenized with quotes respected and split at shell operators. Loop and
 conditional keywords are skipped before the command word is read. `NAME=value`
 assignments earlier in the command are substituted into later words, a `for` variable takes
@@ -33,6 +33,7 @@ only: this raises the floor; it is not a boundary.
 """
 
 import json
+import os
 import re
 import shlex
 import sys
@@ -40,10 +41,13 @@ import sys
 # A path into a guarded sibling, anywhere in a word: ~/Workspace/<repo>, $HOME/...,
 # /Users/<u>/Workspace/<repo>, ../<repo>. Group 2 is the rest of the path.
 GUARDED = re.compile(
-    r"(?:(?:~|\$HOME|\$\{HOME\}|/Users/[^/\s]+)/Workspace|\.\.)/(agents|kaylix|tools)"
+    r"(?:(?:~|\$HOME|\$\{HOME\}|/Users/[^/\s]+)/Workspace|\.\.)/(kaylix)"
     r"(?![\w.-])(/[^\s'\";&|()<>]*)?"
 )
 WORKTREES = "/.claude/worktrees/"
+# T3 threads start in one of these and are never asked; the git hooks check their commits
+# and pushes against the plan's repo list. Until TOOL-JY7 removes this guard.
+T3_ROOTS = tuple(os.path.expanduser(p) for p in ("~/.t3/worktrees/", "~/Workspace/estate/"))
 # The plan whose work may push to kaylix without the merge prompt; empty, every push asks.
 # Set and cleared by sync.py --writable kaylix --for <ID> and --read-only kaylix.
 KAYLIX_PUSH_FOR = ""
@@ -515,6 +519,8 @@ def ask(repo: str, why: str) -> None:
 
 
 def main() -> int:
+    if (os.environ.get("CLAUDE_PROJECT_DIR", "") + "/").startswith(T3_ROOTS):
+        return 0
     try:
         payload = json.load(sys.stdin)
     except (json.JSONDecodeError, ValueError):

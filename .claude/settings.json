@@ -1,13 +1,6 @@
 {
   "permissions": {
-    "ask": [
-      "Edit(~/Workspace/tools/**)",
-      "Write(~/Workspace/tools/**)",
-      "NotebookEdit(~/Workspace/tools/**)",
-      "Edit(~/Workspace/agents/**)",
-      "Write(~/Workspace/agents/**)",
-      "NotebookEdit(~/Workspace/agents/**)"
-    ],
+    "ask": [],
     "additionalDirectories": [
       "~/Workspace/kaylix",
       "~/Workspace/tools",

@@ -25,12 +25,10 @@ or systemd; do explain behaviour specific to one system, such as restic's or ZFS
 Reading them needs no permission. Their own `CLAUDE.md` files do not load here; read them
 before changing anything there.
 
-**Every write to a sibling asks first, unless it is marked writable above.** Name the
-file, show the diff, say why the change cannot live here, and get a yes; the approval
-covers that change only, in auto mode and for every tool. kaylix differs: the change is
-committed on a worktree branch and the ask is the push (`kaylix-change` skill). A grant
-lifts the asks for one plan's work; ask the operator, then use the `grant` skill. The
-guard hook catches what it can read from command text; ask anyway when it cannot.
+**A session may edit a sibling without asking when its plan's repo list names it.** The
+git hooks below are the check, not file permissions. kaylix differs in one step: the change
+is committed on a worktree branch and the ask is the push (`kaylix-change` skill), unless
+the list above says its pushes pass.
 
 ### Repos a session may commit in
 
