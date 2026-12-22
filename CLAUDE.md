@@ -32,6 +32,19 @@ committed on a worktree branch and the ask is the push (`kaylix-change` skill). 
 lifts the asks for one plan's work; ask the operator, then use the `grant` skill. The
 guard hook catches what it can read from command text; ask anyway when it cannot.
 
+### Repos a session may commit in
+
+The operator approves a list of repos for each plan. Git hooks refuse a session's commit or
+push outside it. A repo on the list still takes every ask stated in this file.
+
+- Commit only in a repo that its plan lists, and only in a linked worktree, never in a
+  clone's main checkout. Make the worktree before the first edit: `EnterWorktree`, or a T3
+  worktree thread.
+- A commit that serves no plan carries the line
+  `Request: <this repo>, "<the operator's words>", <date>`.
+- When a commit is refused for its repo, ask the operator to add the repo to the plan's
+  list. Never use `--no-verify`, and never change the list without his permission.
+
 ### kaylix
 
 Load the `kaylix-change` skill before editing, committing or pushing anything in kaylix,

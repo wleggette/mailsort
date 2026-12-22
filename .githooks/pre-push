@@ -1,0 +1,41 @@
+#!/bin/bash
+# house-style: managed by tools house-style/sync.py -- edit templates/ there, then re-sync.
+#
+# Refuses a Claude session's push that carries a commit for a plan that does not list this
+# repo, or a commit with neither a plan nor a `Request:` line. tools
+# house-style/plan_scope.py decides; tools docs/design/plan-repo-scope.md is the design.
+# Passes that check with one line when the program is missing or fails.
+#
+# Repo-specific checks go in pre-push.d/<name> (executable) beside this file. Each runs on
+# every push, a session's or not, with the arguments and input git gives this hook, and any
+# non-zero exit refuses the push.
+set -euo pipefail
+
+BASEDIR=$(cd "$(dirname "$0")" && pwd)
+bad=0
+refs=$(mktemp)
+trap 'rm -f "$refs"' EXIT
+cat >"$refs"
+
+check_plans() {
+    local scope="${PLAN_SCOPE_PY:-$HOME/Workspace/tools/house-style/plan_scope.py}" out rc=0
+    if [[ ! -f "$scope" ]]; then
+        echo "pre-push: not checked against the plans' repo lists; there is no $scope" >&2
+        return 0
+    fi
+    out=$(python3 "$scope" pre-push "$@" <"$refs" 2>&1) || rc=$?
+    case $rc in
+        0)  [[ -z "$out" ]] || printf '%s\n' "$out" >&2 ;;
+        10) printf '%s\n' "$out" >&2; bad=1 ;;   # plan_scope.py's REFUSED
+        *)  echo "pre-push: not checked against the plans' repo lists; plan_scope.py exited $rc: ${out##*$'\n'}" >&2 ;;
+    esac
+}
+
+[[ -z "${CLAUDECODE:-}" ]] || check_plans "$@"
+
+for h in "$BASEDIR"/pre-push.d/*; do
+    [[ -f "$h" && -x "$h" ]] || continue
+    "$h" "$@" <"$refs" || { printf 'pre-push: %s failed\n' "${h##*/}" >&2; bad=1; }
+done
+
+exit "$bad"

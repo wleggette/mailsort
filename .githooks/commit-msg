@@ -1,0 +1,25 @@
+#!/bin/bash
+# house-style: managed by tools house-style/sync.py -- edit templates/ there, then re-sync.
+#
+# Refuses a Claude session's commit in a main checkout, for a plan that does not list this
+# repo or is not approved to execute, or with neither a plan nor a `Request:` line. tools
+# house-style/plan_scope.py decides; tools docs/design/plan-repo-scope.md is the design.
+# Passes with one line when that program is missing or fails. Commits made outside a
+# session are not checked.
+set -euo pipefail
+
+[[ -n "${CLAUDECODE:-}" ]] || exit 0
+
+scope="${PLAN_SCOPE_PY:-$HOME/Workspace/tools/house-style/plan_scope.py}"
+if [[ ! -f "$scope" ]]; then
+    echo "commit-msg: not checked against the plan's repo list; there is no $scope" >&2
+    exit 0
+fi
+
+rc=0
+out=$(python3 "$scope" commit-msg "$1" 2>&1) || rc=$?
+case $rc in
+    0)  [[ -z "$out" ]] || printf '%s\n' "$out" >&2 ;;
+    10) printf '%s\n' "$out" >&2; exit 1 ;;   # plan_scope.py's REFUSED
+    *)  echo "commit-msg: not checked against the plan's repo list; plan_scope.py exited $rc: ${out##*$'\n'}" >&2 ;;
+esac
