@@ -5,6 +5,12 @@
       "~/Workspace/kaylix",
       "~/Workspace/tools",
       "~/Workspace/agents"
+    ],
+    "allow": [
+      "Edit(/**)",
+      "Edit(~/Workspace/kaylix/**)",
+      "Edit(~/Workspace/tools/**)",
+      "Edit(~/Workspace/agents/**)"
     ]
   },
   "hooks": {
