@@ -14,13 +14,13 @@ that a new T3 thread would run it without the earlier context, which every reque
 **The operator is infrastructure-literate.** Do not explain general tools such as SHA-256
 or systemd; do explain behaviour specific to one system, such as restic's or ZFS's.
 
-### Sibling repos in this workspace
+### Sibling repos
 
-A session here can read these repos, as `mailsort.code-workspace` lists them:
+A session here can read these repos, as `.claude/settings.json` lists them:
 
-- **kaylix** (`~/Workspace/kaylix`, deploy)
-- **tools** (`~/Workspace/tools`, common)
-- **agents** (`~/Workspace/agents`, common)
+- **kaylix** (`~/Workspace/kaylix`)
+- **tools** (`~/Workspace/tools`)
+- **agents** (`~/Workspace/agents`)
 
 Reading them needs no permission. Their own `CLAUDE.md` files do not load here; read them
 before changing anything there.
