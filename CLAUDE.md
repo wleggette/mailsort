@@ -9,14 +9,14 @@ sync. `tools/docs/house-style.md` states the rules in full. Each rule below that
 skill is carried out by loading that skill first.
 
 **A request unrelated to this session's earlier work:** say in one line, before starting,
-that `/clear` would run it without the earlier context, which every request re-sends.
+that a new T3 thread would run it without the earlier context, which every request re-sends.
 
 **The operator is infrastructure-literate.** Do not explain general tools such as SHA-256
 or systemd; do explain behaviour specific to one system, such as restic's or ZFS's.
 
 ### Sibling repos in this workspace
 
-`mailsort.code-workspace` opens these repos alongside this one:
+A session here can read these repos, as `mailsort.code-workspace` lists them:
 
 - **kaylix** (`~/Workspace/kaylix`, deploy)
 - **tools** (`~/Workspace/tools`, common)
@@ -25,19 +25,14 @@ or systemd; do explain behaviour specific to one system, such as restic's or ZFS
 Reading them needs no permission. Their own `CLAUDE.md` files do not load here; read them
 before changing anything there.
 
-**A session may edit a sibling without asking when its plan's repo list names it.** The
-git hooks below are the check, not file permissions. kaylix differs in one step: the change
-is committed on a worktree branch and the ask is the push (`kaylix-change` skill), unless
-the list above says its pushes pass.
-
 ### Repos a session may commit in
 
-The operator approves a list of repos for each plan. Git hooks refuse a session's commit or
-push outside it. A repo on the list still takes every ask stated in this file.
+The operator approves a list of repos for each plan. A session writes, commits and pushes in
+a repo on its plan's list without asking, kaylix included. Git hooks refuse its commit or
+push in any other.
 
 - Commit only in a repo that its plan lists, and only in a linked worktree, never in a
-  clone's main checkout. Make the worktree before the first edit: `EnterWorktree`, or a T3
-  worktree thread.
+  clone's main checkout. A T3 worktree thread has one for each repo chosen at its launch.
 - A commit that serves no plan carries the line
   `Request: <this repo>, "<the operator's words>", <date>`.
 - When a commit is refused for its repo, ask the operator to add the repo to the plan's
@@ -46,10 +41,9 @@ push outside it. A repo on the list still takes every ask stated in this file.
 ### kaylix
 
 Load the `kaylix-change` skill before editing, committing or pushing anything in kaylix,
-and before rebasing or resetting in a checkout other sessions use. In short: a worktree
-under `.claude/worktrees/` cut from `origin/main`, never the main checkout; explicit paths
-to `git add` and `git commit -- <paths>`; the change ends merged and deployed, with any
-change it pairs with.
+and before rebasing or resetting in a checkout other sessions use. In short: the
+thread's own kaylix worktree, never a main checkout; explicit paths to `git add` and
+`git commit -- <paths>`; the change ends merged and deployed, with any change it pairs with.
 
 ### Deploying
 

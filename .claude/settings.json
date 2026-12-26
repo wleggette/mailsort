@@ -1,6 +1,5 @@
 {
   "permissions": {
-    "ask": [],
     "additionalDirectories": [
       "~/Workspace/kaylix",
       "~/Workspace/tools",
@@ -15,24 +14,6 @@
   },
   "hooks": {
     "PreToolUse": [
-      {
-        "matcher": "Bash",
-        "hooks": [
-          {
-            "type": "command",
-            "command": "python3 \"$CLAUDE_PROJECT_DIR/.claude/hooks/guard-external-writes.py\""
-          }
-        ]
-      },
-      {
-        "matcher": "Edit|Write|NotebookEdit",
-        "hooks": [
-          {
-            "type": "command",
-            "command": "python3 \"$CLAUDE_PROJECT_DIR/.claude/hooks/guard-external-writes.py\""
-          }
-        ]
-      },
       {
         "matcher": "Bash",
         "hooks": [
