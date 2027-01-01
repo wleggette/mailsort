@@ -66,6 +66,8 @@ passes; no long-lived or integration branches.
   committed `<svc>.secrets.example` and listed once in kaylix `ARCHITECTURE.md` § Secrets
   Strategy. On the Macs they are read from 1Password with `op read` into a pipe. A secret
   never enters git, argv, a config file, or a traced shell variable.
+- Load the `tool-access` skill when a call is refused with `plan-access: refused`, when a
+  credential is `not granted`, and before deleting data.
 
 ### Scripts and dependencies
 
@@ -74,6 +76,8 @@ passes; no long-lived or integration branches.
   script. One `.service` plus `.timer` pair per scheduled job, never cron or a `sleep` loop.
 - Code from another estate repo is pinned to a tag or commit. Move the pin to the latest
   version, in a commit of its own, whenever you change the repo or need something new.
+- A new or changed program has its entry in its repo's `tool-permissions.json`, committed
+  with it, by the `tool-access` skill. This holds with no plan too.
 
 ### Commits, documents and comments
 
