@@ -60,8 +60,12 @@ passes; no long-lived or integration branches.
 - Name the user in every ssh: `kaylix@edwin`, `wleggette@edwin`, `root@ruslan.kaylix.net`.
 - `wleggette@edwin` and `nigel` hold the operator's personal files: ask before first use in
   a session, saying what for.
-- Root on any host goes through the batch gate in `~/.claude/CLAUDE.md` § Root and
-  privileged access. `sudo` does not work on the Linux hosts.
+- Root on Edwin, Ruslan and Nigel: one Teleport request per piece of work, by the
+  `teleport-access` skill, for 4 hours or less unless it says why the work takes longer. A
+  rootgate batch is for the cases `~/.claude/CLAUDE.md` § Root and privileged access lists.
+  `sudo` does not work on the Linux hosts.
+- A root or credentialed command that will run again becomes a program in the repo that owns
+  the work, by the `test-tools` skill, so that later plans ask for the tool and not for root.
 - A deployed service reads credentials from `/etc/<svc>/<svc>.secrets`, seeded from a
   committed `<svc>.secrets.example` and listed once in kaylix `ARCHITECTURE.md` § Secrets
   Strategy. On the Macs they are read from 1Password with `op read` into a pipe. A secret
