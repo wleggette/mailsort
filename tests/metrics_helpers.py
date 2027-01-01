@@ -93,7 +93,7 @@ class Service:
         """Put these old, read messages in the inbox."""
         self.mail.query_inbox_emails.side_effect = None
         self.mail.query_inbox_emails.return_value = list(ids)
-        self.mail.get_emails.side_effect = lambda wanted, *a: [
+        self.mail.get_emails.side_effect = lambda wanted, *a, **kw: [
             JMAPEmail.model_validate({
                 "id": i, "threadId": f"t-{i}", "mailboxIds": {"mb-inbox": True},
                 "from": [{"name": "n", "email": sender}], "to": [{"email": "me@example.com"}],

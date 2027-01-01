@@ -37,7 +37,7 @@ from mailsort.classifier.pipeline import ClassificationPipeline
 from mailsort.classifier.rules import RuleEngine
 from mailsort.config import Config
 from mailsort.db.database import Database
-from mailsort.jmap.client import JMAPClient
+from mailsort.jmap.client import JMAPClient, JMAPError
 from mailsort.jmap.mailbox_tree import MailboxTree
 from mailsort.jmap.models import Classification, MoveDecision
 from mailsort.mover.mover import build_move_decision
@@ -269,7 +269,14 @@ def _execute_run(
     # ------------------------------------------------------------------
     # 2. Fetch and extract features
     # ------------------------------------------------------------------
-    emails = jmap.get_emails(inbox_ids[:cfg.scheduler.max_batch_size])
+    # One request reads the whole batch, so a rejection leaves no mail to process.
+    try:
+        emails = jmap.get_emails(
+            inbox_ids[:cfg.scheduler.max_batch_size], raise_if_rejected=True,
+        )
+    except JMAPError as exc:
+        logger.exception("Failed to read the inbox emails listed")
+        return 0, 0, f"Inbox emails could not be read: {exc}"[:500]
     features_list = [extract_features(email) for email in emails]
 
     skip_senders = set(cfg.skip_senders)

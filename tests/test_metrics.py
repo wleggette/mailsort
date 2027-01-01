@@ -10,10 +10,12 @@ import sqlite3
 import time
 from datetime import datetime, timezone
 from pathlib import Path
+from unittest.mock import MagicMock
 
 import pytest
 
 from mailsort.orchestrator import _acquire_run_lock, _release_run_lock, run_classification_pass
+from mailsort.jmap.client import JMAPClient, JMAPError
 from mailsort.jmap.mailbox_tree import MailboxTree
 from metrics_helpers import OLD, OLD_SECONDS, Service, ai_answer, folder_answer, series
 
@@ -199,6 +201,51 @@ def test_inbox_read_at_the_second_attempt_is_not_an_error(service):
     assert values[CONFIRMED] == 1
 
 
+def _server_answers_email_get_with(service, *answers) -> None:
+    """Read the messages through the real JMAPClient.get_emails."""
+    client = JMAPClient("test-token", "http://test")
+    client._session = MagicMock()
+    client.call = MagicMock(side_effect=answers)
+    service.mail.get_emails.side_effect = client.get_emails
+
+
+REJECTED = JMAPError("g1", "invalidArguments")
+
+
+def _email_get(*emails: dict) -> dict:
+    return {"methodResponses": [["Email/get", {"list": list(emails)}, "g1"]]}
+
+
+@pytest.mark.parametrize("read_only, flag", [(False, 0), (True, 1)], ids=["live", "dry_run"])
+def test_listed_mail_that_cannot_be_read_is_an_error(service, read_only, flag):
+    service.inbox("m1", "m2")
+    service.mail.is_read_only = read_only
+    _server_answers_email_get_with(service, REJECTED, REJECTED, REJECTED)
+    service.one_pass()
+    values = service.read()
+    assert status(values) == {"error": 1}
+    assert recorded(values) == passes(values) == {"error": 1}
+    assert values[DRY_RUN] == flag
+
+
+def test_mail_read_with_fewer_properties_is_not_an_error(service):
+    """A token may refuse the header properties at every run, and the mail is still read."""
+    service.inbox("m1")
+    email = service.mail.get_emails(["m1"])[0].model_dump(mode="json", by_alias=True)
+    _server_answers_email_get_with(service, REJECTED, REJECTED, _email_get(email))
+    service.one_pass()
+    values = service.read()
+    assert passes(values) == {"completed": 1}
+    assert values[CONFIRMED] == 1
+
+
+def test_mail_that_left_the_inbox_before_it_was_read_is_not_an_error(service):
+    service.inbox("m1")
+    _server_answers_email_get_with(service, _email_get())
+    service.one_pass()
+    assert passes(service.read()) == {"completed": 1}
+
+
 # ------------------------------------------------------------------
 # Passes that make no run
 # ------------------------------------------------------------------
@@ -292,6 +339,17 @@ def test_accepted_ai_answer(service):
     assert answers(service.read()) == {"accepted": 1}
 
 
+@pytest.mark.parametrize("confidence", ['"0.95"', "true"])
+def test_ai_confidence_that_converts_to_a_number_moves_the_mail(service, confidence):
+    service.inbox("m1")
+    service.ai.messages.create.return_value = ai_answer(
+        f'{{"folder": "Banks", "confidence": {confidence}}}')
+    service.one_pass()
+    values = service.read()
+    assert answers(values) == {"accepted": 1}
+    assert values[CONFIRMED] == 1
+
+
 def test_failed_ai_request(service):
     service.inbox("m1")
     service.ai.messages.create.side_effect = RuntimeError("key expired")
@@ -318,15 +376,15 @@ def test_ai_answer_with_an_unknown_folder_is_rejected(service):
     ai_answer('{"folder": ["Banks"], "confidence": 0.95}'),
     ai_answer('{"folder": "Banks", "reasoning": "r"}'),
     ai_answer('{"folder": "Banks", "confidence": "high"}'),
-    ai_answer('{"folder": "Banks", "confidence": "0.95"}'),
-    ai_answer('{"folder": "Banks", "confidence": true}'),
+    ai_answer('{"folder": "Banks", "confidence": "NaN"}'),
+    ai_answer('{"folder": "Banks", "confidence": "inf"}'),
     ai_answer('{"folder": "Banks", "confidence": null}'),
     ai_answer('{"folder": "Banks", "confidence": NaN}'),
     ai_answer(""),
     type("Empty", (), {"content": []})(),
 ], ids=[
     "not_json", "json_list", "no_folder", "null_folder", "folder_not_text", "no_confidence",
-    "confidence_word", "confidence_text", "confidence_true", "confidence_null", "confidence_nan",
+    "confidence_word", "confidence_nan_text", "confidence_inf_text", "confidence_null", "confidence_nan",
     "empty_text", "no_content",
 ])
 def test_unreadable_ai_answer(service, answer):

@@ -189,12 +189,12 @@ class LLMClassifier:
         confidence = result.get("confidence", 0.0)
         if not isinstance(folder, str):
             return self._unusable("its folder is not text")
-        if (
-            isinstance(confidence, bool)
-            or not isinstance(confidence, (int, float))
-            or not math.isfinite(confidence)
-        ):
+        try:
+            confidence = float(confidence)  # the model may send a number as text
+        except (TypeError, ValueError, OverflowError):
             return self._unusable("its confidence is not a number")
+        if not math.isfinite(confidence):
+            return self._unusable("its confidence is not a finite number")
 
         complete = "folder" in result and "confidence" in result
         folder = normalise_folder_path(folder, self._valid_folder_paths) or folder
@@ -209,7 +209,7 @@ class LLMClassifier:
 
         return Classification(
             folder_path=folder,
-            confidence=float(confidence),
+            confidence=confidence,
             source="llm",
             reasoning=result.get("reasoning", ""),
         )

@@ -244,11 +244,15 @@ class JMAPClient:
         self,
         email_ids: list[str],
         properties: Optional[list[str]] = None,
+        *,
+        raise_if_rejected: bool = False,
     ) -> list[JMAPEmail]:
         """Fetch full email objects for the given IDs.
 
         If the full property set fails (e.g., read-only token rejecting
         header:* properties), automatically retries with minimal properties.
+        If every property set is rejected, returns an empty list, or raises the
+        last JMAPError with ``raise_if_rejected``.
         """
         if not email_ids:
             return []
@@ -263,6 +267,7 @@ class JMAPClient:
             fallback_chain.append(_EMAIL_PROPERTIES_MINIMAL)
 
         data = None
+        rejection: JMAPError | None = None
         for attempt_props in fallback_chain:
             try:
                 data = self.call([
@@ -273,14 +278,17 @@ class JMAPClient:
                     }, "g1"],
                 ])
                 break
-            except JMAPError:
+            except JMAPError as exc:
                 if properties is not None:
                     raise  # caller specified explicit properties, don't override
+                rejection = exc
                 logger.debug(
                     "Email/get failed with %d properties, trying fallback",
                     len(attempt_props),
                 )
         if data is None:
+            if raise_if_rejected and rejection is not None:
+                raise rejection
             return []
 
         raw_list = data["methodResponses"][0][1].get("list", [])
