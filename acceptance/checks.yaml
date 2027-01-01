@@ -22,6 +22,17 @@ checks:
     timeout: 60
     paths: ["src/mailsort/health.py", "src/mailsort/scheduler.py"]
 
+  - id: mailsort.metrics-correct
+    criterion: mailsort's metrics were all collected in the last 10 minutes, hold only the expected names and labels, and agree with mailsort's own record of its runs and moves.
+    areas: [mailsort]
+    class: read-only
+    plan: TOOL-605
+    services: [mailsort]
+    leg: k3s
+    command: acceptance/checks/mailsort-metrics.py
+    timeout: 60
+    paths: ["src/mailsort/metrics.py", "src/mailsort/health.py", "src/mailsort/scheduler.py", "monitoring/prometheus/targets.json"]
+
 units:
-  - {kind: script, path: acceptance/tests/test_checks.py}
+  - {kind: script, path: acceptance/tests/test_checks.py, needs: [promtool]}
   - {kind: pytest, path: tests, packages: [".[dev]"]}
