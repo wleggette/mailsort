@@ -44,6 +44,7 @@ it to the project root. Override with `--config <path>` if needed.
 | `load_fixtures.py` | JMAP email loader (import emails into test account) |
 | `run_system_test.py` | Test orchestrator (setup-only or full sequence) |
 | `verify_results.py` | DB result validator |
+| `start-on-deployed-data.sh` | Starts this checkout on a database made by the deployed version. It needs Docker, and no account or key. Its first lines give the command |
 
 ## Test Data
 
