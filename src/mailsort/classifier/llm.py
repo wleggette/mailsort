@@ -4,15 +4,20 @@ from __future__ import annotations
 
 import json
 import logging
+import math
 from typing import Optional
 
 import anthropic
 
+from mailsort import metrics
 from mailsort.classifier.features import ContactInfo, redact_preview
 from mailsort.config import ClassificationConfig
 from mailsort.jmap.models import Classification, EmailFeatures
 
 logger = logging.getLogger(__name__)
+
+# The reasoning of a classification made from an answer with no content or the wrong types.
+UNUSABLE_ANSWER = "unusable_answer"
 
 CLASSIFICATION_PROMPT = """You are an email classifier. Given an email's metadata,
 classify it into exactly one of the following folders. Respond with JSON only.
@@ -126,9 +131,9 @@ class LLMClassifier:
                 max_tokens=256,
                 messages=[{"role": "user", "content": prompt}],
             )
-            raw_text = response.content[0].text
         except Exception:
             logger.exception("Anthropic API call failed")
+            metrics.PROCESS.ai_answered("failed")
             return Classification(
                 folder_path="INBOX",
                 confidence=0.0,
@@ -136,10 +141,28 @@ class LLMClassifier:
                 reasoning="api_error",
             )
 
+        raw_text = getattr(response.content[0], "text", None) if response.content else None
+        if raw_text is None:
+            return self._unusable("it has no text")
+
         return self._parse_response(raw_text)
 
+    @staticmethod
+    def _unusable(reason: str) -> Classification:
+        logger.warning("LLM answer cannot be used: %s", reason)
+        metrics.PROCESS.ai_answered("unreadable")
+        return Classification(
+            folder_path="INBOX",
+            confidence=0.0,
+            source="llm",
+            reasoning=UNUSABLE_ANSWER,
+        )
+
     def _parse_response(self, raw_text: str) -> Classification:
-        """Parse LLM JSON response with error handling and folder validation."""
+        """Parse LLM JSON response with error handling and folder validation.
+
+        Counts the answer as accepted, rejected or unreadable.
+        """
         # Strip markdown code fences if present (LLM sometimes wraps in ```json...```)
         text = raw_text.strip()
         if text.startswith("```"):
@@ -152,6 +175,7 @@ class LLMClassifier:
             result = json.loads(text)
         except (json.JSONDecodeError, TypeError):
             logger.warning("LLM returned unparseable response: %.200s", raw_text)
+            metrics.PROCESS.ai_answered("unreadable")
             return Classification(
                 folder_path="INBOX",
                 confidence=0.0,
@@ -159,14 +183,29 @@ class LLMClassifier:
                 reasoning="parse_error",
             )
 
+        if not isinstance(result, dict):
+            return self._unusable("it is not a JSON object")
         folder = result.get("folder", "INBOX")
         confidence = result.get("confidence", 0.0)
+        if not isinstance(folder, str):
+            return self._unusable("its folder is not text")
+        if (
+            isinstance(confidence, bool)
+            or not isinstance(confidence, (int, float))
+            or not math.isfinite(confidence)
+        ):
+            return self._unusable("its confidence is not a number")
 
+        complete = "folder" in result and "confidence" in result
         folder = normalise_folder_path(folder, self._valid_folder_paths) or folder
         if folder not in self._valid_folder_paths:
             logger.warning("LLM returned unknown folder '%s', falling back to INBOX", folder)
             folder = "INBOX"
             confidence = 0.0
+            outcome = "rejected"
+        else:
+            outcome = "accepted"
+        metrics.PROCESS.ai_answered(outcome if complete else "unreadable")
 
         return Classification(
             folder_path=folder,

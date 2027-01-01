@@ -1,0 +1,13 @@
+[
+  {
+    "targets": [
+      "mailsort:8025"
+    ],
+    "labels": {
+      "job": "mailsort",
+      "app": "mailsort",
+      "host": "edwin",
+      "env": "prod"
+    }
+  }
+]

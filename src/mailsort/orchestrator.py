@@ -22,8 +22,9 @@ from collections import Counter
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from typing import Optional
+from typing import Callable, Optional
 
+from mailsort import metrics
 from mailsort.audit.learner import Learner, ManualSortCounts
 from mailsort.audit.writer import AuditWriter
 from mailsort.classifier.descriptions import generate_descriptions_for_new_folders
@@ -90,12 +91,16 @@ def run_classification_pass(
     *,
     dry_run: bool = False,
     trigger: str = "scheduler",
+    on_result: Callable[[str], None] = lambda result: None,
 ) -> RunResult:
     """Execute one full classification-and-move pass.
 
     Returns a :class:`RunResult` with the run_id and effective mode.
     If the JMAP token is read-only and ``dry_run=False``, the run is
     automatically downgraded to dry-run mode.
+
+    ``on_result`` receives the run's result for the metrics, also when the
+    run raises. It is not called when no run row could be written.
 
     Callers are responsible for acquiring the run lock (via
     ``_acquire_run_lock``) before invoking this for live runs.
@@ -112,18 +117,18 @@ def run_classification_pass(
     run_id = audit.start_run(trigger=trigger, dry_run=effective_dry_run)
 
     try:
-        seen, moved, move_error = _execute_run(
+        seen, moved, error = _execute_run(
             cfg, db, jmap, tree, audit, run_id, dry_run=effective_dry_run,
         )
-        if move_error:
-            audit.finish_run(
-                run_id, status="error", emails_seen=seen,
-                emails_moved=moved, error_summary=move_error,
-            )
-        else:
-            audit.finish_run(run_id, status="completed", emails_seen=seen, emails_moved=moved)
+        status = "error" if error else "completed"
+        on_result(metrics.run_result(status, dry_run=effective_dry_run))
+        audit.finish_run(
+            run_id, status=status, emails_seen=seen,
+            emails_moved=moved, error_summary=error,
+        )
     except Exception as e:
         logger.exception("Run %s failed", run_id)
+        on_result(metrics.run_result("failed", dry_run=effective_dry_run))
         audit.finish_run(run_id, status="failed", error_summary=str(e)[:500])
         raise
 
@@ -144,7 +149,7 @@ def _execute_run(
     *,
     dry_run: bool = False,
 ) -> tuple[int, int, str | None]:
-    """Inner run logic. Returns (emails_seen, emails_moved, move_error)."""
+    """Inner run logic. Returns (emails_seen, emails_moved, error)."""
     run_start = time.monotonic()
     mode = "DRY RUN" if dry_run else "live"
     short_id = run_id[:8]
@@ -230,6 +235,7 @@ def _execute_run(
     # 1. Query ALL inbox emails for classification
     # ------------------------------------------------------------------
     inbox_ids = list(all_inbox_ids) if all_inbox_ids is not None else []
+    inbox_error: str | None = None
     if not inbox_ids:
         # Fallback: query inbox if snapshot query failed
         try:
@@ -237,9 +243,11 @@ def _execute_run(
                 inbox_id=tree.inbox_id, limit=cfg.scheduler.max_batch_size,
                 filter_eligible=False,
             )
-        except Exception:
+        except Exception as exc:
             logger.exception("Failed to query inbox emails")
             inbox_ids = []
+            if all_inbox_ids is None:
+                inbox_error = f"Inbox could not be read: {exc}"[:500]
 
     logger.info("Inbox: %d emails", len(inbox_ids))
 
@@ -249,6 +257,9 @@ def _execute_run(
             learner.save_inbox_snapshot(run_id, list(all_inbox_ids))
         except Exception:
             logger.warning("Failed to save inbox snapshot")
+
+    if inbox_error:
+        return 0, 0, inbox_error
 
     if not inbox_ids:
         elapsed = time.monotonic() - run_start
@@ -411,6 +422,7 @@ def _execute_run(
     # ------------------------------------------------------------------
     # 5. Execute moves
     # ------------------------------------------------------------------
+    moves: list[tuple[str, str, dict[str, bool]]] = []
     outcomes: dict[str, bool] = {}
     move_error: str | None = None
     try:
@@ -442,6 +454,9 @@ def _execute_run(
         for d in planned:
             d.skip_reason = "move_failed"
     finally:
+        metrics.PROCESS.moves_attempted(
+            planned=len(moves), confirmed=sum(1 for v in outcomes.values() if v),
+        )
         audit.log_decisions(run_id, decisions, outcomes)
 
     _learn_rules_from_llm_moves(learner, decisions, outcomes)

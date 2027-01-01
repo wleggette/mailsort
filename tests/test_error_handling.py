@@ -289,11 +289,11 @@ def test_thread_context_db_error_falls_through(db: Database):
 
 
 # ------------------------------------------------------------------
-# Full run with JMAP query failure → run marked failed
+# Both inbox queries fail → run marked error
 # ------------------------------------------------------------------
 
-def test_jmap_query_failure_completes_with_zero(db: Database):
-    """If the JMAP inbox query throws, run should complete gracefully with 0 seen."""
+def test_jmap_query_failure_is_an_error_with_zero_seen(db: Database):
+    """If both JMAP inbox queries throw, the run ends as 'error' without raising."""
     cfg = _make_config()
     tree = _make_tree()
 
@@ -303,8 +303,8 @@ def test_jmap_query_failure_completes_with_zero(db: Database):
 
     run_id = run_classification_pass(cfg, db, mock_jmap, tree, trigger="test").run_id
 
-    # The run should complete (graceful degradation) with 0 emails
     row = db.execute("SELECT * FROM runs WHERE run_id = ?", (run_id,)).fetchone()
     assert row is not None
-    assert row["status"] == "completed"
+    assert row["status"] == "error"
+    assert "JMAP unreachable" in row["error_summary"]
     assert row["emails_seen"] == 0

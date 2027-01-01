@@ -9,7 +9,7 @@ import logging
 from typing import Optional
 
 from mailsort.classifier.features import ContactInfo, get_contact_for_sender
-from mailsort.classifier.llm import LLMClassifier
+from mailsort.classifier.llm import UNUSABLE_ANSWER, LLMClassifier
 from mailsort.classifier.rules import RuleEngine
 from mailsort.db.database import Database
 from mailsort.jmap.client import JMAPClient
@@ -84,7 +84,8 @@ class ClassificationPipeline:
 
         Returns:
             (classification, skip_reason) — classification is None if the LLM
-            is unavailable, gated by privacy checks, or returns an API error.
+            is unavailable, gated by privacy checks, or gives an error or an
+            answer of the wrong form. Nothing is then stored, so a later run asks again.
         """
         if self._llm is None:
             return None, "llm_unavailable"
@@ -99,6 +100,8 @@ class ClassificationPipeline:
 
         if clf.reasoning == "api_error":
             return None, "llm_api_error"
+        if clf.reasoning == UNUSABLE_ANSWER:
+            return None, "classification_error"
 
         return clf, None
 

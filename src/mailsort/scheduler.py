@@ -15,6 +15,7 @@ from typing import Any, Optional
 
 from apscheduler.schedulers.blocking import BlockingScheduler
 
+from mailsort import metrics
 from mailsort.audit.writer import AuditWriter
 from mailsort.bootstrap import run_bootstrap
 from mailsort.config import Config
@@ -112,8 +113,26 @@ def _run_auto_bootstrap(
     return True
 
 
+class _Pass:
+    """The result of one scheduler pass, which stays ``no_run`` until a run or bootstrap ends."""
+
+    def __init__(self) -> None:
+        self.result = "no_run"
+
+    def set(self, result: str) -> None:
+        self.result = result
+
+
 def _scheduled_run(cfg: Config) -> None:
-    """Execute a single classification pass. Called by the scheduler."""
+    """Execute and count a single classification pass. Called by the scheduler."""
+    this_pass = _Pass()
+    try:
+        _run_pass(cfg, this_pass)
+    finally:
+        metrics.PROCESS.pass_ended(this_pass.result)
+
+
+def _run_pass(cfg: Config, this_pass: _Pass) -> None:
     logger.info("Starting scheduled classification pass")
 
     # Acquire the run lock early (before expensive JMAP setup) so a
@@ -121,6 +140,7 @@ def _scheduled_run(cfg: Config) -> None:
     lock_fd = _acquire_run_lock(cfg.db_path)
     if lock_fd is None:
         logger.warning("Scheduled run skipped — another live run holds the lock")
+        this_pass.set("skipped")
         return
 
     try:
@@ -138,10 +158,12 @@ def _scheduled_run(cfg: Config) -> None:
                 # Auto-bootstrap on first start: if no completed bootstrap
                 # exists, run it now and skip classification this tick.
                 if _run_auto_bootstrap(cfg, db, jmap, tree):
+                    this_pass.set("bootstrap")
                     return
 
                 result = run_classification_pass(
                     cfg, db, jmap, tree, dry_run=False, trigger="scheduler",
+                    on_result=this_pass.set,
                 )
 
                 if result.read_only_downgrade:

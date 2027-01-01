@@ -1,8 +1,9 @@
 """Tiny HTTP health check server for Docker and monitoring.
 
-Runs in a background thread. Exposes a single endpoint:
+Runs in a background thread. Exposes two endpoints:
 
-    GET /health → 200 with JSON status
+    GET /health  → 200 with JSON status
+    GET /metrics → 200 with Prometheus metrics, or 500 with no body if any cannot be read
 
 The response includes the last run status from the `runs` table so
 monitoring can detect if the service is running but failing.
@@ -16,6 +17,9 @@ import threading
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from typing import Optional
 
+from prometheus_client import CONTENT_TYPE_LATEST
+
+from mailsort import metrics
 from mailsort.db.database import Database
 
 logger = logging.getLogger(__name__)
@@ -24,20 +28,28 @@ _DEFAULT_PORT = 8025
 
 
 class _HealthHandler(BaseHTTPRequestHandler):
-    """Handler for /health endpoint."""
+    """Handler for the /health and /metrics endpoints."""
 
     db_path: str = ""
 
     def do_GET(self) -> None:
-        if self.path != "/health":
+        if self.path == "/health":
+            body = json.dumps(_get_status(self.db_path)).encode()
+            self._answer(200, "application/json", body)
+        elif self.path == "/metrics":
+            try:
+                body = metrics.render(self.db_path)
+            except Exception:
+                logger.exception("Could not read the metrics")
+                self._answer(500, CONTENT_TYPE_LATEST, b"")
+            else:
+                self._answer(200, CONTENT_TYPE_LATEST, body)
+        else:
             self.send_error(404)
-            return
 
-        status = _get_status(self.db_path)
-        body = json.dumps(status).encode()
-
-        self.send_response(200)
-        self.send_header("Content-Type", "application/json")
+    def _answer(self, code: int, content_type: str, body: bytes) -> None:
+        self.send_response(code)
+        self.send_header("Content-Type", content_type)
         self.send_header("Content-Length", str(len(body)))
         self.end_headers()
         self.wfile.write(body)
