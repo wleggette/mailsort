@@ -134,9 +134,9 @@ show "calls / depends on". Modules are grouped by layer.
 │  │  pass. Calls    │ │  rules, desc,  │ │  every N minutes.       │  │
 │  │  learner, then  │ │  contacts.     │ │  max_instances=1        │  │
 │  │  pipeline, then │ │  Uses learner  │ │  + flock before JMAP    │  │
-│  │  mover.         │ │  for rule eval.│ │  + health check :8025   │  │
-│  │                 │ │                │ │  + web UI :8080         │  │
-│  │  _acquire_run_  │ │                │ │                         │  │
+│  │  mover.         │ │  for rule eval.│ │  + :8025 /health,       │  │
+│  │                 │ │                │ │    /metrics             │  │
+│  │  _acquire_run_  │ │                │ │  + web UI :8080         │  │
 │  │  lock / _release│ │                │ │                         │  │
 │  └────────────────┘ └────────────────┘ └─────────────────────────┘  │
 │                                                                     │
@@ -314,6 +314,8 @@ calls the same path with `dry_run=False` on a timer.
   │  • query ALL inbox email IDs (no filters)         │
   │  • save_inbox_snapshot (for next run's Cat 3)     │
   │  • get_emails — fetch metadata for batch          │
+  │  (inbox not listed, or messages rejected →        │
+  │   finish_run status="error", steps 3–7 skipped)   │
   └───────────────────────┬───────────────────────────┘
                           ▼
   ┌─ Step 3: Filter + Extract ────────────────────────┐
@@ -356,6 +358,7 @@ calls the same path with `dry_run=False` on a timer.
   │  Call LLM (with contact enrichment if known)                   │
   │  → Classification(source="llm", confidence=N)                  │
   │  │  (api_error → skip_reason="llm_api_error")                  │
+  │  │  (no text or wrong types → "classification_error")          │
   └────────────────────────────────────────────────────────────────┘
           │
           ▼
@@ -401,9 +404,18 @@ calls the same path with `dry_run=False` on a timer.
   └───────────────────────────────────────────────────┘
 ```
 
+The run's status is `completed`, `error` or `failed`. It is `error` when the move
+request fails, when the inbox cannot be listed, or when Fastmail rejects the request
+for the listed messages. A pass is one turn of the scheduler, which normally makes one
+run. The run, pass, move and AI counts are published at `/metrics`, as
+[operations.md](operations.md#metrics-and-the-nightly-check) lists them.
+
 ---
 
 ## Project Structure
+
+The source is under `src/mailsort/`, grouped by layer, with tests under `tests/` and
+runtime data under `data/`.
 
 ```
 ~/Workspace/mailsort/
@@ -436,7 +448,9 @@ calls the same path with `dry_run=False` on a timer.
 │       ├── orchestrator.py      ← Run orchestrator: classification pass + move
 │       ├── bootstrap.py         ← Bootstrap: scan folders, seed evidence, create rules
 │       ├── scheduler.py         ← APScheduler setup for periodic runs
-│       ├── health.py            ← Health check endpoint
+│       ├── health.py            ← /health and /metrics endpoints
+│       ├── metrics.py           ← Prometheus metrics: process counts and recorded values
+│       ├── count_recorded.py    ← Counts the recorded values again, for comparison
 │       │
 │       ├── jmap/
 │       │   ├── client.py        ← JMAP HTTP client (session, auth, method calls)
@@ -480,8 +494,12 @@ calls the same path with `dry_run=False` on a timer.
 │       ├── load_fixtures.py
 │       ├── generate_inbox_emails.py
 │       ├── verify_results.py
+│       ├── start-on-deployed-data.sh ← Start test on the deployed version's database
 │       └── fixtures/
 │           └── folder_emails.json
+│
+├── acceptance/                  ← Checks the estate's acceptance suite runs
+├── monitoring/prometheus/       ← targets.json, which Prometheus reads
 │
 ├── scripts/                     ← Ad-hoc analysis scripts
 │   └── analyze_list_unsubscribe.py

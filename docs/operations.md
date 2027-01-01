@@ -40,8 +40,8 @@ The two-stage `pip install` separates dependency installation (cached) from
 source installation (`--no-deps`, near-instant). Code-only rebuilds skip the
 slow dependency resolution step.
 
-The `start` command runs the scheduler, health check (port 8025), and web UI
-(port 8080) in a single process. See `docs/dev/decisions.md` "Embed web UI in
+The `start` command runs the scheduler, health check and metrics (port 8025), and
+web UI (port 8080) in a single process. See `docs/dev/decisions.md` "Embed web UI in
 scheduler process" for rationale.
 
 On first start (no completed bootstrap in the database), the scheduler
@@ -204,11 +204,15 @@ Each I/O tier degrades independently without blocking the others:
 
 | Tier | Failure mode | Behavior |
 |------|-------------|----------|
-| **JMAP query/fetch** | Network error, HTTP 5xx | Run marked `failed`, exception propagated to caller |
+| **JMAP inbox listing** | Both attempts to list the inbox fail | Run marked `error` with 0 seen |
+| **JMAP message fetch** | Fastmail rejects the request for the listed messages | Run marked `error` with 0 seen |
+| **JMAP message fetch** | Network error, HTTP 5xx | Run marked `failed`, exception propagated to caller |
 | **Thread context DB** | SQLite error | Logged, returns `None` — falls through to rule engine |
 | **Thread context JMAP** | `Thread/get` or `Email/get` failure | Logged, returns `None` — falls through to rule engine |
 | **Rule engine** | Bad regex in `subject_regex` rule | Logged per-rule, continues to next rule |
-| **LLM (Anthropic)** | API timeout, rate limit, parse error | Returns `Classification(confidence=0.0, reasoning="api_error")` — email is skipped, not crashed |
+| **LLM (Anthropic)** | API timeout, rate limit | Email skipped with `llm_api_error` |
+| **LLM (Anthropic)** | Answer is not JSON | Classified as INBOX with confidence 0, so the email stays |
+| **LLM (Anthropic)** | Answer has no text or the wrong types | Email skipped with `classification_error`; a later run asks again |
 | **JMAP move** | `Email/set` network error | Logged, `outcomes` stays empty, all decisions logged as `moved=False` |
 | **Audit DB** | Insert/commit failure | Logged per-row, remaining rows still attempted |
 
@@ -216,6 +220,82 @@ Anthropic API failures are handled at the LLM classifier level — `classify()`
 catches all exceptions and returns a safe default. Since rules don't need the
 LLM, rule-matched emails can still be moved in the same run. Only emails that
 require LLM classification are skipped.
+
+---
+
+## Metrics and the Nightly Check
+
+The service publishes Prometheus metrics at `GET /metrics`, beside `/health` on port
+8025, and a nightly check fails when they are missing or wrong. The check does not
+fail for a failure that correct metrics report, and no alert reads these metrics. The
+[metrics design](https://github.com/wleggette/tools/blob/main/docs/design/mailsort-docscan-metrics.md) gives the reasons and the limits.
+
+### Published metrics
+
+A **pass** is one turn of the scheduler, which normally makes one run. A pass that makes
+no run counts as `bootstrap` when it built the first rules instead. It counts as
+`skipped` when another live run held the lock, and otherwise as `no_run`.
+
+Values from the database are read at each request. The other values are counted by the
+process and start again at 0 when it restarts. The run and pass metrics cover
+scheduled runs only, while the last move covers every run. If any database read fails,
+the answer is HTTP 500 with no body. No label or value holds anything from a message,
+rule or folder.
+
+| Metric | Holds |
+|--------|-------|
+| `mailsort_last_run_finished_timestamp_seconds` | When the last scheduled run finished |
+| `mailsort_last_run_status{status}` | 1 for that run's status: `completed`, `error`, `failed` or `abandoned` |
+| `mailsort_last_run_dry_run` | 1 if that run was a dry run |
+| `mailsort_last_move_timestamp_seconds` | When a run last moved mail, 0 if never |
+| `mailsort_recorded_runs{result}` | Scheduled runs in the database finished since the process started |
+| `mailsort_recorded_moves` | Messages those runs moved |
+| `mailsort_passes_total{result}` | Passes ended: a run result, `bootstrap`, `skipped` or `no_run` |
+| `mailsort_last_pass_finished_timestamp_seconds` | When a pass that made a run last ended, 0 before the first |
+| `mailsort_moves_confirmed_total` | Moves the mail server confirmed |
+| `mailsort_moves_refused_total` | Moves planned in a live run and not confirmed |
+| `mailsort_ai_answers_total{result}` | AI requests: `accepted`, `rejected`, `unreadable` or `failed` |
+| `mailsort_last_automatic_rule_timestamp_seconds` | When mailsort last made a rule by itself, 0 if never |
+| `mailsort_counts_started_timestamp_seconds` | When the process started |
+
+A run's result is the first that applies of `failed`, `error`, `dry_run` and
+`completed`. A run is `error` when the move request fails, when the inbox cannot be
+listed, or when Fastmail rejects the request for the listed messages.
+
+### The nightly check
+
+`mailsort.metrics-correct` (`acceptance/checks/mailsort-metrics.py`) reads only
+Prometheus. Prometheus reads the service because kaylix's monitoring deploy collects
+`monitoring/prometheus/targets.json`. The check fails when:
+
+- an expected series is missing from all of the last 10 minutes;
+- a metric name, label name or label value is not one it expects;
+- two values that should agree, such as passes and recorded runs, disagree at every
+  minute that has a value in the last 30. They are compared only when at least 20 of
+  those minutes have a value.
+
+### Start test on deployed data
+
+`tests/system/start-on-deployed-data.sh` starts this checkout on a database made by the
+deployed version, with Edwin's container settings. It needs Docker. The container has no
+network and made-up secrets, and the script removes what it made. Exit 0 means the test passed.
+
+```bash
+tests/system/start-on-deployed-data.sh <deployed commit> <kaylix/edwin/mailsort folder>
+```
+
+### Recounting the recorded values from the database
+
+`mailsort.count_recorded` counts the recorded values again from the database, by queries
+separate from those of the metrics, for comparison with Prometheus. It opens the database
+read only and reads the counting start time from the running service's `/metrics`.
+
+```bash
+docker exec mailsort python -m mailsort.count_recorded
+```
+
+It prints one line per recorded value. On an error it prints the error's type, and no
+text from it, and exits 1.
 
 ---
 
