@@ -389,12 +389,17 @@ class Learner:
         self._db.commit()
 
     def _get_previous_snapshot_ids(self) -> set[str]:
-        """Get email IDs from the most recent completed snapshot."""
-        # Find the most recent run that has snapshot data
+        """Get email IDs from the most recent usable snapshot.
+
+        A run that ended in error after it listed the inbox but before it read any
+        message (emails_seen = 0) has a usable snapshot. One whose move request
+        failed has seen messages, and its snapshot is not used.
+        """
         row = self._db.execute(
             """SELECT DISTINCT s.run_id FROM inbox_snapshot s
                JOIN runs r ON r.run_id = s.run_id
                WHERE r.status = 'completed'
+                  OR (r.status = 'error' AND r.emails_seen = 0)
                ORDER BY r.started_at DESC LIMIT 1"""
         ).fetchone()
         if not row:

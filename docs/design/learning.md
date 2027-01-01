@@ -30,6 +30,11 @@ filter) and stores them in the `inbox_snapshot` table. On the next scan, it
 diffs `previous - current - already_processed` to find departures. Snapshots
 older than 2 days are cleaned up automatically.
 
+The previous snapshot is that of the latest run that is `completed`, or that is `error`
+with `emails_seen = 0` because Fastmail rejected the request for the listed messages. A
+run whose move request failed is not used. A run that cannot list the inbox stores no
+snapshot, so the next run uses an earlier one.
+
 ### Daily Folder Scan (Category 4)
 
 Once per 24 hours, the learner samples recent emails from each non-inbox folder

@@ -228,6 +228,65 @@ def test_listed_mail_that_cannot_be_read_is_an_error(service, read_only, flag):
     assert values[DRY_RUN] == flag
 
 
+def _user_moves_everything_to_orders(service) -> None:
+    """Also set the runs so far 15 minutes back, as times are stored in whole seconds."""
+    service.sql("UPDATE runs SET started_at = datetime(started_at, '-15 minutes')")
+    service.inbox()
+    read = service.mail.get_emails.side_effect
+    service.mail.get_emails.side_effect = lambda ids, *a, **kw: [
+        email.model_copy(update={"mailbox_ids": {"mb-Orders": True}}) for email in read(ids)
+    ]
+
+
+def _learned_sorts(service) -> list[tuple[str, str]]:
+    return [tuple(r) for r in service.sql(
+        "SELECT email_id, target_folder FROM audit_log WHERE classification_source = 'manual'")]
+
+
+def _last_status(service) -> str:
+    return service.sql("SELECT status FROM runs ORDER BY rowid DESC LIMIT 1")[0][0]
+
+
+def test_mail_sorted_by_hand_after_a_rejected_run_is_learned(service):
+    service.inbox("m1")
+    service.mail.get_emails.side_effect = REJECTED
+    service.one_pass()
+    assert _last_status(service) == "error"
+
+    _user_moves_everything_to_orders(service)
+    service.one_pass()
+    assert _learned_sorts(service) == [("m1", "Orders")]
+
+
+def test_mail_sorted_by_hand_after_an_unlisted_run_is_learned(service):
+    """A run that cannot list the inbox stores no snapshot, so the one before it is used."""
+    service.inbox("m1")
+    service.mail.get_emails.side_effect = REJECTED
+    service.one_pass()
+    service.sql("UPDATE runs SET started_at = datetime(started_at, '-15 minutes')")
+    service.mail.query_inbox_emails.side_effect = REJECTED
+    service.one_pass()
+    assert _last_status(service) == "error"
+    assert _learned_sorts(service) == []
+
+    _user_moves_everything_to_orders(service)
+    service.one_pass()
+    assert _learned_sorts(service) == [("m1", "Orders")]
+
+
+def test_snapshot_of_a_run_whose_move_request_failed_is_not_used(service):
+    service.cfg.scheduler.max_batch_size = 1  # the other message is only in the snapshot
+    service.inbox("m1", "m2")
+    service.mail.move_emails.side_effect = REJECTED
+    service.one_pass()
+    assert _last_status(service) == "error"
+    (processed,) = [r[0] for r in service.sql("SELECT email_id FROM audit_log")]
+
+    _user_moves_everything_to_orders(service)
+    service.one_pass()
+    assert {i for i, _ in _learned_sorts(service)} <= {processed}
+
+
 def test_mail_read_with_fewer_properties_is_not_an_error(service):
     """A token may refuse the header properties at every run, and the mail is still read."""
     service.inbox("m1")
